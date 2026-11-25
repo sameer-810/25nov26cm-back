@@ -1,0 +1,200 @@
+// Per-person permissions: what one member may open.
+//
+// Three separate layers decide access:
+//   1. role       - user.role (teacher, employee, ...)
+//   2. permission - this file: 6 module switches + 19 permissions, ticked per person on Create/Edit Member
+//   3. data       - each route still limits which records the person sees (own leads, own team, own students)
+// Granting a permission never widens layer 3.
+//
+// A person has exactly what their admin ticked (`user.access`, a list of keys). Role defaults only
+// pre-tick the Create Member form. People saved before `access` existed have no list; for them the
+// old rule still applies (role defaults, plus grants in user.toolAccess, minus user.revokedAccess)
+// until an admin saves their switches, which writes the list.
+//
+// `module`:   the module switch the permission sits under; the module off closes all of them.
+// `defaults`: roles that start with it ticked.
+// `grant`:    other roles an admin may tick it for. Roles in neither never get it.
+// `paths`:    API areas refused here, in the shared auth middleware, when the person lacks it.
+//             Permissions without paths are checked inside their own routes.
+// `feature`:  the organization switch it depends on (utils/features.js).
+const { httpError } = require("./identity");
+
+const STAFF = ["manager", "teacher", "employee"];
+const EVERYONE = [...STAFF, "student"];
+
+const MODULES = [
+  { key: "members", label: "Members", hint: "See the member directory (read only)", defaults: ["manager", "teacher"], grant: ["employee", "student", "member"] },
+  { key: "workforce", label: "Attendance", hint: "Attendance, leave, time tracking and claims" },
+  { key: "sales", label: "CRM", hint: "Leads and lead transfers" },
+  { key: "academy", label: "Academy", hint: "MCQ, lectures, progress, fees and admissions" },
+  { key: "communication", label: "Communication", hint: "Chat with colleagues, and ticket work for Member accounts (raising tickets is always available)" },
+  { key: "reports", label: "Reports", hint: "Reports and audit history" },
+];
+const MODULE_LABEL = Object.fromEntries(MODULES.map((m) => [m.key, m.label]));
+
+const CHILDREN = [
+  { key: "attendance", module: "workforce", label: "Attendance", hint: "Daily attendance pages and check-in", feature: "attendance", defaults: EVERYONE, grant: [], paths: ["/api/attendance"] },
+  { key: "leaves", module: "workforce", label: "Leave", hint: "Leave requests and balances", feature: "leaves", defaults: EVERYONE, grant: [], paths: ["/api/leaves"] },
+  { key: "timeTracking", module: "workforce", label: "Own Time Tracking", hint: "Log their own working time", feature: "timeTracking", defaults: STAFF, grant: ["student", "member"], paths: ["/api/timetracking"] },
+  { key: "teamTimeTracking", module: "workforce", label: "Employee Time Tracking", hint: "See everyone's time entries in the organization", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
+  { key: "timeApproval", module: "workforce", label: "Approve Manual Time", hint: "Approve or reject manual time entries of the people they supervise", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
+  { key: "reimbursements", module: "workforce", label: "Reimbursements", hint: "Submit and track expense claims", companyOnly: true, defaults: ["manager", "employee"], grant: [], paths: ["/api/reimbursements"] },
+
+  { key: "crm", module: "sales", label: "CRM Leads", hint: "Work the leads assigned to them", feature: "crm", defaults: [], grant: [...STAFF, "member"] },
+  { key: "crmTransfer", module: "sales", label: "Transfer leads", hint: "Hand their own leads to a colleague", feature: "crm", defaults: [], grant: ["teacher", "employee"], requires: "crm" },
+
+  { key: "mcq", module: "academy", label: "MCQ", hint: "Teachers: question bank and tests. Students: assigned tests", feature: "mcq", academyOnly: true, defaults: ["teacher", "student"], grant: ["manager", "employee", "member"], paths: ["/api/mcq"] },
+  { key: "lectures", module: "academy", label: "Lectures", hint: "Lecture schedule, with the Batches and Syllabus pages (teachers and students: their own)", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/lectures"] },
+  // Batches and Syllabus come with Lectures for the roles that have it; these open them to other roles.
+  // Which batches and courses each person sees is decided in utils/academy/courseAccess.js.
+  { key: "batches", module: "academy", label: "Batches", hint: "See every batch, read only", feature: "lectures", academyOnly: true, defaults: [], grant: ["employee", "member"] },
+  { key: "syllabus", module: "academy", label: "Syllabus", hint: "See every course's syllabus, read only", feature: "lectures", academyOnly: true, defaults: [], grant: ["employee", "member"] },
+  { key: "allBatches", module: "academy", label: "All Batches", hint: "See every batch and its syllabus, not only the ones they teach", feature: "lectures", academyOnly: true, defaults: [], grant: ["teacher"], requires: "lectures" },
+  { key: "studentProgress", module: "academy", label: "Student Progress", hint: "Teachers: their students' progress and reports. Students: their own", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/progress"] },
+  { key: "allStudentProgress", module: "academy", label: "Other Students' Progress", hint: "Progress of every student, not only their own batches", feature: "lectures", academyOnly: true, defaults: ["manager"], grant: ["teacher"], requires: "studentProgress" },
+  { key: "fees", module: "academy", label: "Fees", hint: "Fee plans, invoices and payments", feature: "fees", academyOnly: true, defaults: ["manager", "student"], grant: [], paths: ["/api/fees"] },
+  { key: "admissions", module: "academy", label: "Admissions", hint: "Applications and enrolment", feature: "admissions", academyOnly: true, defaults: ["manager"], grant: [], paths: ["/api/admissions"] },
+
+  { key: "chat", module: "communication", label: "Chat", hint: "Messages with colleagues", feature: "chat", defaults: EVERYONE, grant: ["member"], paths: ["/api/chat"] },
+  // Raising and following one's own tickets is always on (ALWAYS below). Staff work the tickets they are
+  // assigned as part of their role; a Member account needs this before it can be assigned or work one.
+  { key: "ticketWork", module: "communication", label: "Work Assigned Tickets", hint: "Be assigned tickets and work them: reply, change status and fields", defaults: [], grant: ["member"] },
+
+  { key: "performanceReports", module: "reports", label: "Performance Reports", hint: "Hours, sessions, attendance, leads and tickets for each person (managers: their team)", defaults: ["manager"], grant: ["teacher", "employee", "member"] },
+  { key: "teamReports", module: "reports", label: "Team Reports", hint: "Download attendance reports for their team", defaults: ["manager", "teacher"], grant: [], paths: ["/api/reports/team", "/api/reports/user"] },
+  { key: "auditHistory", module: "reports", label: "Audit History", hint: "Activity log for their area", defaults: ["manager", "teacher"], grant: [], paths: ["/api/activity-logs"] },
+];
+
+// A module is offered to whoever is offered something inside it, and starts ticked for them.
+const moduleSpec = (m) => {
+  if (m.defaults) return { ...m, isModule: true, group: m.label };
+  const kids = CHILDREN.filter((c) => c.module === m.key);
+  const roles = [...new Set(kids.flatMap((c) => [...c.defaults, ...c.grant]))];
+  return {
+    ...m, isModule: true, group: m.label, defaults: roles, grant: [],
+    academyOnly: kids.every((c) => c.academyOnly) || undefined,
+  };
+};
+const PERMISSIONS = [
+  ...MODULES.map(moduleSpec),
+  ...CHILDREN.map((c) => ({ ...c, group: MODULE_LABEL[c.module] })),
+];
+// A Map, so a key like "constructor" or "__proto__" finds nothing instead of an inherited property.
+const BY_KEY = new Map(PERMISSIONS.map((p) => [p.key, p]));
+const KEYS = PERMISSIONS.map((p) => p.key);
+const MODULE_KEYS = new Set(MODULES.map((m) => m.key));
+
+const roleMay = (spec, role) => spec.defaults.includes(role) || spec.grant.includes(role);
+
+// Whether the permission applies to this person at all (role and organization type).
+function offeredTo(spec, role, orgType) {
+  if (spec.academyOnly && orgType !== "academy") return false;
+  if (spec.companyOnly && orgType !== "company") return false;
+  return roleMay(spec, role);
+}
+
+// The decision for one person. Org admins have everything; the superadmin works through impersonation.
+// Tickets are compulsory: every member of an organization can raise and follow their own. What each
+// person may see or work inside Tickets is decided by utils/tickets/access.js.
+const ALWAYS = new Set(["tickets"]);
+
+function can(user, key) {
+  if (!user) return false;
+  if (ALWAYS.has(key)) return user.role !== "superadmin";
+  if (user.role === "org_admin") return true;
+  const spec = BY_KEY.get(key);
+  if (!spec) return false;
+  if (spec.requires && !can(user, spec.requires)) return false;
+  if (spec.module && !can(user, spec.module)) return false;
+  if (Array.isArray(user.access)) return user.access.includes(key) && roleMay(spec, user.role);
+  // Saved before the switches existed: modules were not a thing, and nobody had the directory.
+  if (spec.isModule) return key !== "members" || spec.defaults.includes(user.role);
+  if ((user.revokedAccess || []).includes(key)) return false;
+  return spec.defaults.includes(user.role) || (spec.grant.includes(user.role) && user.toolAccess?.[key] === true);
+}
+
+const permissionsOf = (user) => Object.fromEntries([...KEYS, ...ALWAYS].map((key) => [key, can(user, key)]));
+
+// What the Create Member form starts with for a role.
+const defaultAccess = (role, orgType) => PERMISSIONS.filter((p) => offeredTo(p, role, orgType) && p.defaults.includes(role)).map((p) => p.key);
+
+// The person's ticked switches as a list, whether or not they have one stored yet.
+// For someone without a list this is the old rule, so their first save changes nothing.
+const effectiveAccess = (user, orgType) => {
+  if (Array.isArray(user.access)) return [...user.access];
+  const legacy = (p) => !(user.revokedAccess || []).includes(p.key)
+    && (p.defaults.includes(user.role) || (p.grant.includes(user.role) && user.toolAccess?.[p.key] === true));
+  return PERMISSIONS.filter((p) => offeredTo(p, user.role, orgType) && (p.isModule ? can(user, p.key) : legacy(p))).map((p) => p.key);
+};
+
+// Validates a list from the Create/Edit Member form. Keys the role can't have are refused.
+function cleanAccess(list, role, orgType) {
+  if (!Array.isArray(list) || list.length > KEYS.length) throw httpError(400, "Access must be a list of switches");
+  // A list saved before a switch was retired (e.g. "tickets") may still carry it; it means nothing now.
+  const out = [...new Set(list.map(String))].filter((key) => !ALWAYS.has(key));
+  for (const key of out) {
+    const spec = BY_KEY.get(key);
+    if (!spec || !offeredTo(spec, role, orgType)) throw httpError(400, `${spec?.label || key.slice(0, 40)} can't be given to this member`);
+  }
+  return out;
+}
+
+// Turns {key: true|false} choices into the person's new list. Switching a permission on also
+// opens its module (and what it requires), so a single grant always works.
+function applyChoices(user, orgType, choices) {
+  const next = new Set(effectiveAccess(user, orgType));
+  for (const [key, on] of Object.entries(choices)) {
+    if (!on) { next.delete(key); continue; }
+    for (let spec = BY_KEY.get(key); spec; spec = BY_KEY.get(spec.requires)) {
+      next.add(spec.key);
+      if (spec.module) next.add(spec.module);
+    }
+  }
+  return [...next];
+}
+
+// The switches a role can have in this organization: right org type, and the organization's own
+// feature switch on. All six modules are always listed, so the Edit Member form shows the same six
+// toggles for everyone; a module with nothing this person can have inside it comes back with
+// `available: false` and the reason, and can't be switched on (cleanAccess refuses it too).
+function catalog(role, org) {
+  const shown = PERMISSIONS.filter((p) => offeredTo(p, role, org?.type) && (!p.feature || org?.features?.[p.feature] !== false));
+  const keys = new Set(shown.map((p) => p.key));
+  const usable = (m) => keys.has(m.key) && (m.key === "members" || PERMISSIONS.some((c) => c.module === m.key && keys.has(c.key)));
+  const roleHasAny = (m) => PERMISSIONS.some((p) => (p.key === m.key || p.module === m.key) && offeredTo(p, role, org?.type));
+  const describe = ({ key, group, label, hint, requires, module, isModule, defaults }) => ({ key, group, label, hint, requires, module, isModule: !!isModule, byRole: defaults.includes(role) });
+  return PERMISSIONS
+    .filter((p) => p.isModule || keys.has(p.key))
+    .map((p) => {
+      if (!p.isModule || usable(p)) return { ...describe(p), available: true };
+      const reason = roleHasAny(p) ? "Turned off for this organization" : "Not available for this role";
+      return { ...describe(p), byRole: false, available: false, reason };
+    });
+}
+
+// The keys that can actually be switched on for this role in this organization.
+const grantable = (role, org) => new Set(catalog(role, org).filter((p) => p.available).map((p) => p.key));
+
+// For the audit log: which switches went on and off, e.g. "chat=off, tickets=on".
+function describeChange(before, after) {
+  const was = new Set(before);
+  const now = new Set(after);
+  return [...KEYS.filter((k) => now.has(k) && !was.has(k)).map((k) => `${k}=on`), ...KEYS.filter((k) => was.has(k) && !now.has(k)).map((k) => `${k}=off`)].join(", ");
+}
+
+function permissionFor(url) {
+  const path = String(url).split("?")[0];
+  return PERMISSIONS.find((p) => (p.paths || []).some((prefix) => path === prefix || path.startsWith(`${prefix}/`)));
+}
+
+// For the shared auth middleware: the permission this request needs and the person lacks, if any.
+function missingPermission(user, url) {
+  if (!user.organizationId || user.role === "org_admin" || user.role === "superadmin") return null;
+  const spec = permissionFor(url);
+  return spec && !can(user, spec.key) ? spec : null;
+}
+
+module.exports = {
+  PERMISSIONS, MODULES, MODULE_KEYS, KEYS, offeredTo, can, permissionsOf, permissionFor, missingPermission,
+  defaultAccess, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable,
+};

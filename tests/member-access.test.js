@@ -1,0 +1,91 @@
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { startServer, makeClient, buildWorld, createUser, login } = require("./helpers");
+
+let server;
+let api;
+let w;
+
+before(async () => {
+  server = await startServer();
+  api = makeClient(server.baseUrl);
+  w = await buildWorld(api);
+});
+
+after(async () => {
+  if (server) await server.stop();
+});
+
+const status = async (promise) => (await promise).status;
+const member = (token, username, memberAccess) =>
+  createUser(api, token, { username: `${username}${w.tag}`, firstName: "Mem", lastName: username, role: "member", memberAccess }, { tools: false });
+
+// One call from each restricted area a member must never reach.
+// Tickets are not here: every account, a "member" included, can raise and follow its own tickets.
+const RESTRICTED = ["/api/attendance/my", "/api/leaves/my", "/api/users", "/api/enquiries", "/api/documents", "/api/chat/conversations", "/api/organizations/my"];
+
+test("a member with no switches is allowed (Tickets are always on), and only an admin can create one", async () => {
+  const none = await api.post("/api/users", { token: w.adminA, body: { username: `none${w.tag}`, firstName: "No", lastName: "Feature", email: `none${w.tag}@example.test`, role: "member", password: "Member#2026a" } });
+  assert.equal(none.status, 201, JSON.stringify(none.body));
+  const byTeacher = await api.post("/api/users", { token: w.teacher1.token, body: { username: `tm${w.tag}`, firstName: "T", lastName: "M", email: `tm${w.tag}@example.test`, role: "member", password: "Member#2026a", memberAccess: { mcq: true } } });
+  assert.equal(byTeacher.status, 403);
+});
+
+test("an MCQ-only member reaches MCQ and nothing else", async () => {
+  const m = await member(w.adminA, "mcq", { mcq: true });
+  assert.equal(m.user.role, "member");
+  assert.equal(await status(api.get("/api/mcq/questions", { token: m.token })), 200);
+  assert.equal(await status(api.get("/api/timetracking/my", { token: m.token })), 403);
+  for (const route of RESTRICTED) assert.equal(await status(api.get(route, { token: m.token })), 403, route);
+  assert.equal(await status(api.get("/api/auth/me", { token: m.token })), 200);
+  assert.equal(await status(api.get("/api/notifications", { token: m.token })), 200);
+  assert.equal(await status(api.get("/api/tickets", { token: m.token })), 200);
+});
+
+test("a Time Tracking-only member reaches Time Tracking and nothing else", async () => {
+  const m = await member(w.adminC, "time", { timeTracking: true });
+  assert.equal(await status(api.get("/api/timetracking/my", { token: m.token })), 200);
+  assert.equal(await status(api.get("/api/mcq/questions", { token: m.token })), 403);
+  for (const route of RESTRICTED) assert.equal(await status(api.get(route, { token: m.token })), 403, route);
+});
+
+test("a member with both features reaches both", async () => {
+  const m = await member(w.adminA, "both", { mcq: true, timeTracking: true });
+  assert.equal(await status(api.get("/api/mcq/questions", { token: m.token })), 200);
+  assert.equal(await status(api.get("/api/timetracking/my", { token: m.token })), 200);
+  assert.equal(await status(api.get("/api/attendance/my", { token: m.token })), 403);
+});
+
+test("the admin can change a member's features later", async () => {
+  const m = await member(w.adminA, "later", { mcq: true });
+  const change = await api.put("/api/tool-access", { token: w.adminA, body: { updates: [{ userId: m.user._id, mcq: false, timeTracking: true }] } });
+  assert.equal(change.status, 200, JSON.stringify(change.body));
+  assert.equal(await status(api.get("/api/mcq/questions", { token: m.token })), 403);
+  assert.equal(await status(api.get("/api/timetracking/my", { token: m.token })), 200);
+});
+
+test("an existing manager gets Member access without losing their role or other access", async () => {
+  const grant = await api.put("/api/tool-access", { token: w.adminC, body: { updates: [{ userId: w.manager.user._id, timeTracking: true }] } });
+  assert.equal(grant.status, 200);
+  const me = (await login(api, `mg${w.tag}`, w.manager.password)).user;
+  assert.equal(me.role, "manager");
+  assert.equal(me.permissions.tickets, true);
+  assert.equal(me.permissions.crm, true);
+  assert.equal(me.permissions.timeTracking, true);
+  assert.equal(await status(api.get("/api/users", { token: w.manager.token })), 200);
+  assert.equal(await status(api.get("/api/enquiries", { token: w.manager.token })), 200);
+});
+
+test("an existing teacher with MCQ access stays a teacher, and a student with the flag does not become staff", async () => {
+  await api.put("/api/tool-access", { token: w.adminA, body: { updates: [{ userId: w.teacher1.user._id, mcq: true }, { userId: w.s2.user._id, mcq: true }] } });
+  const teacher = (await login(api, `t1${w.tag}`, w.teacher1.password)).user;
+  assert.equal(teacher.role, "teacher");
+  assert.equal(await status(api.get("/api/mcq/questions", { token: w.teacher1.token })), 200);
+  assert.equal(await status(api.get("/api/mcq/questions", { token: w.s2.token })), 403);
+});
+
+test("an admin of another organization can't change this organization's members", async () => {
+  const m = await member(w.adminA, "cross", { mcq: true });
+  const res = await api.put("/api/tool-access", { token: w.adminB, body: { updates: [{ userId: m.user._id, timeTracking: true }] } });
+  assert.equal(res.status, 400);
+});

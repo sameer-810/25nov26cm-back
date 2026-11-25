@@ -1,0 +1,308 @@
+const express = require("express");
+const User = require("../models/User");
+const Organization = require("../models/Organization");
+const AttendancePolicy = require("../models/AttendancePolicy");
+const { authMiddleware, roleMiddleware } = require("../middleware/auth");
+const { asyncHandler } = require("../middleware/errorHandler");
+const { validatePassword } = require("../utils/passwordValidator");
+const { isSystemRole, manageableRoles } = require("../utils/roles");
+const { normalizeEmail, isValidEmail, isObjectId, httpError } = require("../utils/identity");
+const { requeueBiometricId } = require("../utils/biometricPunches");
+const {
+  generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable,
+  biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
+} = require("../utils/members");
+const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
+const { logActivity } = require("../utils/activityLogger");
+const { importMembers } = require("../utils/memberImport");
+
+const router = express.Router();
+
+const MANAGER_REFERENCE_ROLES = ["org_admin", "manager", "teacher"];
+const HIDDEN_FIELDS = "-password -tokenVersion";
+const DIRECTORY_FIELDS = "firstName lastName username role userId departmentId position isActive";
+
+// Staff below admin manage people only while their Members switch is on.
+const membersSwitch = (req, _res, next) =>
+  next(["superadmin", "org_admin"].includes(req.user.role) || can(req.user, "members") ? undefined : httpError(403, "Ask your admin for access to Members"));
+
+router.use(authMiddleware);
+
+router.get("/", asyncHandler(async (req, res) => {
+  const { role: userRole, organizationId } = req.user;
+  const filter = {};
+
+  if (userRole === "superadmin") {
+    if (req.query.organizationId) {
+      if (!isObjectId(String(req.query.organizationId))) return res.status(400).json({ message: "Invalid organizationId" });
+      filter.organizationId = req.query.organizationId;
+    }
+  } else if (["org_admin", "manager"].includes(userRole)) {
+    filter.organizationId = organizationId;
+  } else if (userRole === "teacher") {
+    filter.organizationId = organizationId;
+    filter.assignedTeacher = req.user._id;
+  } else if (can(req.user, "members")) {
+    // The Members switch opens a read-only directory: names and roles, no contact details.
+    const people = await User.find({ organizationId, isActive: true, role: { $ne: "superadmin" }, ...(req.query.role ? { role: String(req.query.role) } : {}) })
+      .select(DIRECTORY_FIELDS).sort({ firstName: 1, lastName: 1 }).limit(5000).lean();
+    return res.json(people);
+  } else {
+    return res.status(403).json({ message: "Access denied" });
+  }
+
+  if (req.query.role) filter.role = String(req.query.role);
+
+  const users = await User.find(filter)
+    .select(HIDDEN_FIELDS)
+    .populate("organizationId", "name type")
+    .sort({ createdAt: -1 });
+
+  return res.json(users);
+}));
+
+// Full records go only to people who legitimately manage the user. Everyone
+// else in the same organization gets a minimal public profile (no contact data).
+function canViewFullProfile(actor, target) {
+  if (String(actor._id) === String(target._id)) return true;
+  if (actor.role === "superadmin" || actor.role === "org_admin") return true;
+  if (actor.role === "manager") return target.role === "employee";
+  if (actor.role === "teacher") return target.role === "student" && String(target.assignedTeacher) === String(actor._id);
+  return false;
+}
+
+router.get("/:id", asyncHandler(async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(404).json({ message: "User not found" });
+  const { role, organizationId } = req.user;
+  const user = await User.findById(req.params.id).select(HIDDEN_FIELDS).populate("organizationId", "name type");
+  if (!user) return res.status(404).json({ message: "User not found" });
+
+  const targetOrgId = user.organizationId?._id || user.organizationId;
+  if (role !== "superadmin" && String(targetOrgId) !== String(organizationId)) {
+    return res.status(403).json({ message: "Access denied" });
+  }
+  if (canViewFullProfile(req.user, user)) return res.json(user);
+
+  return res.json({ _id: user._id, firstName: user.firstName, lastName: user.lastName, username: user.username, role: user.role, isActive: user.isActive });
+}));
+
+router.post("/", ...roleMiddleware("superadmin", "org_admin", "manager", "teacher"), membersSwitch, asyncHandler(async (req, res) => {
+  const actorRole = req.user.role;
+  let targetOrgId = req.user.organizationId;
+  if (actorRole === "superadmin") {
+    targetOrgId = req.body.organizationId;
+    if (!isObjectId(String(targetOrgId)) || !(await Organization.exists({ _id: targetOrgId }))) {
+      return res.status(400).json({ message: "A valid organizationId is required" });
+    }
+  }
+
+  const { user, tempPassword } = await createMember(actorRole, targetOrgId, req.body);
+
+  const userObj = user.toObject();
+  delete userObj.password;
+  delete userObj.tokenVersion;
+
+  return res.status(201).json({ user: userObj, tempPassword });
+}));
+
+// Excel import, admin only. The browser maps the columns; utils/memberImport.js checks every row
+// and creates each through createMember. Body: { rows, dryRun }; dryRun is the preview.
+router.post("/import", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  const dryRun = req.body.dryRun === true;
+  const report = await importMembers({ user: req.user, rows: req.body.rows, dryRun });
+  if (!dryRun) await logActivity(req.user._id, req.user.organizationId, "members_imported", `${report.created} of ${report.total} rows imported`, req.ip);
+  res.status(dryRun ? 200 : 201).json(report);
+}));
+
+// An employee reports to an active manager of the same organization; nobody else reports to anyone.
+async function managerFor(value, role, organizationId, selfId) {
+  if (value === null || value === "") return null;
+  if (role !== "employee") throw httpError(400, "Only an employee can report to a manager");
+  if (!isObjectId(String(value)) || String(value) === String(selfId)) throw httpError(400, "Invalid manager");
+  if (!(await User.exists({ _id: String(value), organizationId, role: "manager", isActive: true }))) throw httpError(400, "The manager must be an active manager in this organization");
+  return String(value);
+}
+
+// Loads a user the actor is allowed to modify, enforcing organization scope and
+// the role hierarchy.
+async function loadManagedUser(req) {
+  if (!isObjectId(req.params.id)) throw httpError(404, "User not found");
+  const target = await User.findById(req.params.id);
+  if (!target) throw httpError(404, "User not found");
+
+  const { role: actorRole, organizationId } = req.user;
+  if (actorRole !== "superadmin") {
+    if (String(target.organizationId) !== String(organizationId)) throw httpError(403, "Access denied");
+    const base = isSystemRole(target.role) ? target.role : "custom";
+    const manageable = manageableRoles(actorRole);
+    const allowed = base === "custom" ? manageable.length > 0 : manageable.includes(base);
+    if (!allowed) throw httpError(403, "Cannot modify this user");
+  }
+  return target;
+}
+
+router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teacher"), membersSwitch, asyncHandler(async (req, res) => {
+  const target = await loadManagedUser(req);
+  const { role: actorRole } = req.user;
+  const targetOrgId = target.organizationId;
+  const isSelf = String(target._id) === String(req.user._id);
+
+  const update = {};
+  if (req.body.firstName !== undefined) {
+    update.firstName = text(req.body.firstName);
+    if (!update.firstName) return res.status(400).json({ message: "First name cannot be empty" });
+  }
+  if (req.body.lastName !== undefined) {
+    update.lastName = text(req.body.lastName);
+    if (!update.lastName) return res.status(400).json({ message: "Last name cannot be empty" });
+  }
+  if (req.body.email !== undefined) {
+    const email = normalizeEmail(req.body.email);
+    if (!isValidEmail(email)) return res.status(400).json({ message: "A valid email address is required" });
+    if (email !== target.email) await assertEmailAvailable(email, target._id);
+    update.email = email;
+  }
+  for (const field of ["phone", "studentWhatsapp", "parentWhatsapp"]) {
+    if (req.body[field] !== undefined) update[field] = text(req.body[field], 40);
+  }
+  if (req.body.education !== undefined) update.education = text(req.body.education);
+  // User IDs are numbered by the server when a member is created and never change afterwards.
+  if (req.body.biometricId !== undefined) {
+    update.biometricId = biometricIdFrom(req.body.biometricId);
+    if (update.biometricId !== (target.biometricId || "")) await assertBiometricIdAvailable(update.biometricId, targetOrgId, target._id);
+  }
+  if (req.body.position !== undefined) update.position = text(req.body.position);
+
+  if (req.body.roleId !== undefined || (req.body.role !== undefined && req.body.role !== target.role)) {
+    if (isSelf) return res.status(403).json({ message: "You cannot change your own role" });
+    if (req.body.roleId === null || req.body.roleId === "") {
+      update.roleId = null;
+      if (req.body.role !== undefined) update.role = (await resolveRole({ actorRole, targetOrgId, role: req.body.role })).role;
+    } else {
+      const resolved = await resolveRole({ actorRole, targetOrgId, role: req.body.role, roleId: req.body.roleId });
+      update.role = resolved.role;
+      update.roleId = resolved.roleId;
+    }
+  }
+
+  if (req.body.isActive !== undefined) {
+    if (isSelf && !req.body.isActive) return res.status(400).json({ message: "You cannot deactivate your own account" });
+    update.isActive = Boolean(req.body.isActive);
+  }
+  if (req.body.departmentId !== undefined) update.departmentId = (await assertDepartment(req.body.departmentId, targetOrgId)) || null;
+  if (req.body.managerId !== undefined) update.managerId = await managerFor(req.body.managerId, update.role || target.role, targetOrgId, target._id);
+  if (req.body.mustChangePassword !== undefined) update.mustChangePassword = Boolean(req.body.mustChangePassword);
+
+  // Current Education: required for a student whenever it is set or the person becomes a student.
+  const finalRole = update.role || target.role;
+  if (update.education !== undefined && update.education !== (target.education || "") || (update.role && update.role !== target.role)) {
+    assertEducation(finalRole, update.education ?? target.education ?? "");
+  }
+
+  let accessChange = "";
+  if (req.body.access !== undefined) {
+    if (!["superadmin", "org_admin"].includes(actorRole)) return res.status(403).json({ message: "Only an admin can change permissions" });
+    if (finalRole === "org_admin") return res.status(400).json({ message: "Admins always have every permission" });
+    const org = await Organization.findById(targetOrgId).select("type features").lean();
+    update.access = cleanAccess(req.body.access, finalRole, org?.type);
+    const shown = grantable(finalRole, org);
+    const was = effectiveAccess(target, org?.type);
+    const blocked = update.access.find((key) => !shown.has(key) && !was.includes(key));
+    if (blocked) return res.status(400).json({ message: `${blocked} is switched off for this organization` });
+    accessChange = describeChange(effectiveAccess(target, org?.type), update.access);
+  } else if (update.role && update.role !== target.role) {
+    // A new role starts with that role's usual switches; the admin adjusts them on the next edit.
+    const org = await Organization.findById(targetOrgId).select("type features").lean();
+    const shown = grantable(finalRole, org);
+    update.access = finalRole === "org_admin" ? [] : defaultAccess(finalRole, org?.type).filter((key) => shown.has(key));
+    accessChange = describeChange(effectiveAccess(target, org?.type), update.access);
+  }
+  // Only an employee reports to a manager.
+  if (finalRole !== "employee" && target.managerId && update.managerId === undefined) update.managerId = null;
+
+  const hasPassword = req.body.password !== undefined && req.body.password !== "";
+  if (hasPassword) {
+    const errors = await validatePassword(String(req.body.password), targetOrgId);
+    if (errors.length) return res.status(400).json({ message: errors.join(", ") });
+  }
+
+  Object.assign(target, update);
+  if (hasPassword) {
+    target.password = String(req.body.password);
+    target.tokenVersion = (target.tokenVersion || 0) + 1;
+  }
+  if (update.isActive === false) target.tokenVersion = (target.tokenVersion || 0) + 1;
+  await target.save();
+  if (target.biometricId) await requeueBiometricId(targetOrgId, target.biometricId);
+  if (accessChange) await logActivity(req.user._id, targetOrgId, "permissions_updated", `${target.username}: ${accessChange}`.slice(0, 500), req.ip);
+
+  if (Array.isArray(req.body.assignedSchedules)) {
+    const wanted = new Set(req.body.assignedSchedules.map(String));
+    const policies = await AttendancePolicy.find({ organizationId: targetOrgId, isActive: true });
+    for (const policy of policies) {
+      const isAssigned = wanted.has(policy._id.toString());
+      const alreadyIn = policy.assignedMembers.some((m) => m.toString() === req.params.id);
+      if (isAssigned && !alreadyIn) {
+        policy.assignedMembers.push(target._id);
+        await policy.save();
+      } else if (!isAssigned && alreadyIn) {
+        policy.assignedMembers = policy.assignedMembers.filter((m) => m.toString() !== req.params.id);
+        await policy.save();
+      }
+    }
+  }
+
+  const saved = await User.findById(target._id).select(HIDDEN_FIELDS);
+  return res.json(saved);
+}));
+
+router.put("/:id/location-override", ...roleMiddleware("superadmin", "org_admin", "manager", "teacher"), membersSwitch, asyncHandler(async (req, res) => {
+  const { locationRestrictionEnabled } = req.body;
+  const value = locationRestrictionEnabled === null || locationRestrictionEnabled === undefined ? null : Boolean(locationRestrictionEnabled);
+  const target = await loadManagedUser(req);
+  target.locationRestrictionEnabled = value;
+  await target.save();
+  return res.json(await User.findById(target._id).select(HIDDEN_FIELDS));
+}));
+
+router.put("/:id/assign-teacher", ...roleMiddleware("superadmin", "org_admin"), asyncHandler(async (req, res) => {
+  const target = await loadManagedUser(req);
+  let teacherId = null;
+  if (req.body.teacherId) {
+    if (!isObjectId(String(req.body.teacherId))) return res.status(400).json({ message: "Invalid teacherId" });
+    const teacher = await User.findOne({ _id: req.body.teacherId, organizationId: target.organizationId, isActive: true });
+    if (!teacher || !["teacher", "manager", "org_admin"].includes(teacher.role)) {
+      return res.status(400).json({ message: "teacherId must be a staff member of the same organization" });
+    }
+    teacherId = teacher._id;
+  }
+  target.assignedTeacher = teacherId;
+  await target.save();
+  return res.json(await User.findById(target._id).select(HIDDEN_FIELDS));
+}));
+
+router.post("/:id/reset-password", ...roleMiddleware("superadmin", "org_admin", "manager", "teacher"), membersSwitch, asyncHandler(async (req, res) => {
+  const target = await loadManagedUser(req);
+  if (String(target._id) === String(req.user._id)) {
+    return res.status(400).json({ message: "Use change password to update your own password" });
+  }
+
+  const tempPassword = generateTempPassword();
+  target.password = tempPassword;
+  target.mustChangePassword = true;
+  target.tokenVersion = (target.tokenVersion || 0) + 1;
+  await target.save();
+
+  return res.json({ tempPassword });
+}));
+
+router.delete("/:id", ...roleMiddleware("superadmin", "org_admin"), asyncHandler(async (req, res) => {
+  const target = await loadManagedUser(req);
+  if (String(target._id) === String(req.user._id)) {
+    return res.status(400).json({ message: "You cannot delete your own account" });
+  }
+  await User.deleteOne({ _id: target._id });
+  return res.json({ message: "User deleted" });
+}));
+
+module.exports = router;

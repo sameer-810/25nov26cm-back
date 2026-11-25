@@ -1,0 +1,14 @@
+node_modules
+dist
+.DS_Store
+server/public
+vite.config.ts.*
+*.tar.gz
+.git
+.env
+
+# Runtime-generated user uploads (logos, templates, assets) — not source
+uploads/
+
+# Private (authorized-download-only) files
+private-uploads/

@@ -1,0 +1,195 @@
+const express = require("express");
+const crypto = require("crypto");
+const { currentConnection } = require("../utils/tenancy");
+const Admission = require("../models/Admission");
+const Enquiry = require("../models/Enquiry");
+const Course = require("../models/Course");
+const Batch = require("../models/Batch");
+const User = require("../models/User");
+const { authMiddleware } = require("../middleware/auth");
+const { asyncHandler } = require("../middleware/errorHandler");
+const { isObjectId, isValidEmail, normalizeEmail, httpError } = require("../utils/identity");
+const { assertInOrganization } = require("../utils/refs");
+const { teamMemberIds } = require("../utils/team");
+const { createMember, assertEmailAvailable } = require("../utils/members");
+const { escapeRegex } = require("../utils/mcq/scope");
+const { requireAcademy, allowRoles, personName, optionalText, requiredText, pageOf } = require("../utils/academy/access");
+
+const router = express.Router();
+const STATUSES = Admission.schema.path("status").enumValues;
+const POPULATE = [
+  { path: "courseId", select: "title" },
+  { path: "batchId", select: "batchName" },
+  { path: "studentId", select: "firstName lastName username" },
+];
+
+router.use(authMiddleware, requireAcademy("admissions"), allowRoles("org_admin", "manager"));
+
+const adminOnly = allowRoles("org_admin");
+
+// An admin sees every application. A manager sees the ones they created, and the ones made from a
+// lead that belongs to them or their team (the same leads they work in the CRM).
+async function scope(user) {
+  const base = { organizationId: user.organizationId, isActive: true };
+  if (user.role === "org_admin") return base;
+  const people = [user._id, ...(await teamMemberIds(user))];
+  const leads = await Enquiry.find({ organizationId: user.organizationId, $or: [{ assignedTo: { $in: people } }, { createdBy: user._id }] }).distinct("_id");
+  return { ...base, $or: [{ createdBy: user._id }, { enquiryId: { $in: leads } }] };
+}
+
+async function loadAdmission(req) {
+  if (!isObjectId(req.params.id)) throw httpError(404, "Application not found");
+  const admission = await Admission.findOne({ _id: req.params.id, ...(await scope(req.user)) });
+  if (!admission) throw httpError(404, "Application not found");
+  return admission;
+}
+
+// The batch must be live and run the chosen course, both in this organization.
+async function assertPlacement(courseId, batchId, organizationId) {
+  const [course] = await assertInOrganization(Course, courseId, organizationId, "courseId", { isActive: true });
+  const [batch] = await assertInOrganization(Batch, batchId, organizationId, "batchId", { isActive: true, courseId: course || null });
+  if (!course || !batch) throw httpError(400, "Course and batch are required");
+  return { courseId: course, batchId: batch };
+}
+
+function details(body) {
+  const email = normalizeEmail(body.email);
+  if (!isValidEmail(email)) throw httpError(400, "A valid email address is required");
+  return {
+    firstName: requiredText(body.firstName, "First name", 120),
+    lastName: requiredText(body.lastName, "Last name", 120),
+    email,
+    phone: optionalText(body.phone, "Phone", 40),
+    parentPhone: optionalText(body.parentPhone, "Parent phone", 40),
+    // Every admission becomes a student, and students must have Current Education.
+    education: requiredText(body.education, "Current Education", 120),
+    notes: optionalText(body.notes, "Notes", 2000),
+  };
+}
+
+router.get("/", asyncHandler(async (req, res) => {
+  const { query } = req;
+  const filter = await scope(req.user);
+  if (STATUSES.includes(query.status)) filter.status = query.status;
+  if (query.q) {
+    const pattern = new RegExp(escapeRegex(String(query.q).slice(0, 100)), "i");
+    filter.$and = [{ $or: [{ firstName: pattern }, { lastName: pattern }, { email: pattern }, { phone: pattern }] }];
+  }
+  const { page, limit, skip } = pageOf(query);
+  const [admissions, total] = await Promise.all([
+    Admission.find(filter).populate(POPULATE).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    Admission.countDocuments(filter),
+  ]);
+  res.json({ admissions, total, page, pages: Math.ceil(total / limit) });
+}));
+
+router.get("/:id", asyncHandler(async (req, res) => {
+  const admission = await loadAdmission(req);
+  res.json(await admission.populate(POPULATE));
+}));
+
+router.post("/", asyncHandler(async (req, res) => {
+  const { organizationId, _id } = req.user;
+  const { body } = req;
+  const [enquiryId] = await assertInOrganization(Enquiry, body.enquiryId, organizationId, "enquiryId", { isActive: true });
+  const fields = details(body);
+  const placement = await assertPlacement(body.courseId, body.batchId, organizationId);
+  await assertEmailAvailable(fields.email);
+  const admission = await Admission.create({ organizationId, enquiryId, ...fields, ...placement, createdBy: _id }).catch((err) => {
+    if (err.code === 11000) throw httpError(409, "This enquiry already has an application");
+    throw err;
+  });
+  res.status(201).json(await admission.populate(POPULATE));
+}));
+
+router.put("/:id", asyncHandler(async (req, res) => {
+  const admission = await loadAdmission(req);
+  if (!["applied", "approved"].includes(admission.status)) throw httpError(409, "A rejected or enrolled application can't be edited");
+  const placement = await assertPlacement(req.body.courseId, req.body.batchId, req.user.organizationId);
+  Object.assign(admission, details(req.body), placement);
+  await admission.save();
+  res.json(await admission.populate(POPULATE));
+}));
+
+router.post("/:id/review", adminOnly, asyncHandler(async (req, res) => {
+  const { decision } = req.body;
+  if (!["approved", "rejected"].includes(decision)) throw httpError(400, "Decision must be approved or rejected");
+  const current = await loadAdmission(req);
+  const admission = await Admission.findOneAndUpdate(
+    { _id: current._id, organizationId: req.user.organizationId, status: "applied" },
+    { status: decision, reviewedBy: req.user._id, reviewedAt: new Date() },
+    { new: true }
+  ).populate(POPULATE);
+  if (!admission) throw httpError(409, "Only a new application can be reviewed");
+  res.json(admission);
+}));
+
+// A login name from the email, with a random ending if that name is taken.
+async function usernameFor(email) {
+  const base = email.split("@")[0].toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 40) || "student";
+  return (await User.exists({ username: base })) ? `${base}${crypto.randomInt(1000, 10000)}` : base;
+}
+
+// Student, batch place, enquiry and application change together or not at all.
+// The first write claims the application, so of two simultaneous requests the
+// second waits, retries, and finds it already enrolled. Enrolling twice can't
+// make two users, and a failure leaves the application approved to try again.
+router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
+  const { organizationId, role } = req.user;
+  const { _id: id } = await loadAdmission(req);
+  const session = await currentConnection().startSession();
+  let result;
+  try {
+    await session.withTransaction(async () => {
+      const admission = await Admission.findOneAndUpdate(
+        { _id: id, organizationId, isActive: true, status: "approved" },
+        { status: "enrolled" },
+        { new: true, session }
+      );
+      if (!admission) {
+        result = null;
+        return;
+      }
+      const batch = await Batch.findOne({ _id: admission.batchId, organizationId, isActive: true }).select("teacherId").session(session);
+      if (!batch) throw httpError(409, "The batch is no longer active. Choose another batch first");
+      const username = await usernameFor(admission.email);
+      const { user, tempPassword } = await createMember(role, organizationId, {
+        username,
+        email: admission.email,
+        firstName: admission.firstName,
+        lastName: admission.lastName,
+        phone: admission.phone,
+        education: admission.education,
+        parentWhatsapp: admission.parentPhone,
+        role: "student",
+      }, { session, assignedTeacher: batch.teacherId });
+      admission.studentId = user._id;
+      await admission.save({ session });
+      await Batch.updateOne({ _id: batch._id }, { $addToSet: { students: user._id } }, { session });
+      if (admission.enquiryId) {
+        await Enquiry.updateOne({ _id: admission.enquiryId, organizationId }, { status: "completed" }, { session });
+      }
+      result = { admission, student: { _id: user._id, username, name: personName(user) }, tempPassword };
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  if (result) return res.status(201).json({ ...result, admission: await result.admission.populate(POPULATE) });
+
+  // Already enrolled: return the same student, never a new password.
+  const existing = await Admission.findOne({ _id: id, organizationId }).populate(POPULATE);
+  if (existing?.status !== "enrolled") throw httpError(409, "Approve the application before enrolling");
+  const student = existing.studentId;
+  res.json({ admission: existing, student: { _id: student?._id, username: student?.username, name: personName(student) }, alreadyEnrolled: true });
+}));
+
+router.delete("/:id", adminOnly, asyncHandler(async (req, res) => {
+  const admission = await loadAdmission(req);
+  if (admission.status === "enrolled") throw httpError(409, "An enrolled application is the student's record and can't be removed");
+  admission.isActive = false;
+  await admission.save();
+  res.json({ message: "Application removed" });
+}));
+
+module.exports = router;
