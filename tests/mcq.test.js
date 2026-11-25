@@ -474,6 +474,14 @@ describe("staff tooling", () => {
     assert.ok(!mine.body.some((a) => String(a.testId) === String(t._id)));
   });
 
+  test("several tests can be deleted without their cleared share tokens colliding", async () => {
+    for (let i = 0; i < 2; i++) {
+      const t = await makeTest();
+      const del = await api.del(`/api/mcq/tests/${t._id}`, { token: w.teacher1.token });
+      assert.equal(del.status, 200, `delete #${i + 1}`);
+    }
+  });
+
   test("settings are validated and admin-only to change", async () => {
     const read = await api.get("/api/mcq/settings", { token: w.teacher1.token });
     assert.equal(read.status, 200);

@@ -25,7 +25,7 @@ const mcqTestSchema = new mongoose.Schema(
     proctorWarningLimit: { type: Number, default: 5, min: 1, max: 50 },
     // MANUAL publish rule: results stay hidden from takers until a teacher publishes them.
     resultsPublished: { type: Boolean, default: false },
-    shareToken: { type: String, default: null, unique: true, sparse: true },
+    shareToken: { type: String, unique: true, sparse: true },
     isDeleted: { type: Boolean, default: false },
     questions: { type: [testQuestionSchema], default: [] },
   },

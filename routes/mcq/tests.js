@@ -225,7 +225,8 @@ router.delete("/:id", asyncHandler(async (req, res) => {
     McqTestShare.deleteMany({ testId: test._id }),
   ]);
   test.isDeleted = true;
-  test.shareToken = null;
+  // Unset, not null: the sparse unique index still indexes null, so a second deleted test would collide.
+  test.shareToken = undefined;
   await test.save();
 
   await logActivity(req.user._id, req.user.organizationId, "mcq_test_deleted", `Deleted MCQ test: ${test.title}`, req.ip);
