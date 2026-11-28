@@ -24,6 +24,8 @@ const userSchema = new mongoose.Schema(
     parentWhatsapp: { type: String, trim: true, default: "" },
     role: { type: String, required: true },
     roleId: { type: mongoose.Schema.Types.ObjectId, ref: "Role", default: null },
+    // Custom roles held on top of the system role; their permissions combine (utils/roleAccess.js).
+    roleIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Role" }], default: [] },
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: "Organization" },
     departmentId: { type: mongoose.Schema.Types.ObjectId, ref: "Department" },
     managerId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
@@ -52,12 +54,20 @@ const userSchema = new mongoose.Schema(
     // Exactly the switches an admin ticked on Create/Edit Member (utils/permissions.js). Absent for
     // people saved before the switches existed; they keep the old toolAccess/revokedAccess rule.
     access: { type: [String], default: undefined },
+    // Individual exceptions to the combined role permissions. `access` above is recalculated from
+    // the roles plus these, so a role change reaches every holder while these stay intact.
+    // Absent for people whose access was set before roles carried permissions.
+    permissionOverrides: {
+      type: new mongoose.Schema({ allow: { type: [String], default: [] }, deny: { type: [String], default: [] } }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true }
 );
 
 userSchema.index({ organizationId: 1 });
 userSchema.index({ role: 1 });
+userSchema.index({ organizationId: 1, roleIds: 1 });
 userSchema.index({ email: 1 });
 userSchema.index({ organizationId: 1, role: 1 });
 userSchema.index({ organizationId: 1, isActive: 1 });

@@ -8,6 +8,13 @@ const { isSystemRole } = require("../utils/roles");
 const { ALL_TOOLS } = require("../utils/toolAccess");
 const { KEYS, defaultAccess, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable } = require("../utils/permissions");
 const { logActivity } = require("../utils/activityLogger");
+const { accessFor } = require("../utils/roleAccess");
+
+// A switch list an admin picked, stored as exceptions to the person's combined role permissions.
+const saveFields = async (person, org, desired) => {
+  const { access, permissionOverrides } = await accessFor(person, org, { desired });
+  return { access, permissionOverrides };
+};
 
 // The switches behind Create/Edit Member. There is no separate Tool Access page any more; these
 // endpoints describe and save one person's switches (and, for older callers, several at once).
@@ -56,13 +63,13 @@ router.put("/", asyncHandler(async (req, res) => {
   if (!Array.isArray(updates) || !updates.length || updates.length > 2000) throw httpError(400, "Choose at least one member");
   for (const item of updates) {
     if (!isObjectId(String(item?.userId))) throw httpError(400, "Invalid member");
-    const person = await User.findOne({ _id: String(item.userId), organizationId, role: { $ne: "org_admin" } }).select("username role toolAccess revokedAccess access");
+    const person = await User.findOne({ _id: String(item.userId), organizationId, role: { $ne: "org_admin" } }).select("username role roleId roleIds organizationId toolAccess revokedAccess access permissionOverrides");
     if (!person) throw httpError(400, "Member must belong to this organization");
     const set = {};
     const choices = Object.fromEntries(ALL_TOOLS.filter((tool) => typeof item[tool] === "boolean").map((tool) => [tool, item[tool]]));
     let change = "";
     if (Object.keys(choices).length) {
-      set.access = cleanAccess(applyChoices(person, org?.type, choices), person.role, org?.type);
+      Object.assign(set, await saveFields(person, org, cleanAccess(applyChoices(person, org?.type, choices), person.role, org?.type)));
       change = describeChange(effectiveAccess(person, org?.type), set.access);
     }
     if (item.managerId !== undefined) {
@@ -87,21 +94,25 @@ async function loadPerson(req) {
   const organizationId = await targetOrg(req);
   if (!isObjectId(String(req.params.userId))) throw httpError(404, "Member not found");
   const person = await User.findOne({ _id: req.params.userId, organizationId, role: { $nin: ["org_admin", "superadmin"] } })
-    .select("firstName lastName username email role toolAccess revokedAccess access organizationId");
+    .select("firstName lastName username email role roleId roleIds toolAccess revokedAccess access permissionOverrides organizationId");
   if (!person) throw httpError(404, "Member not found");
   return { organizationId, person, org: await loadOrg(organizationId) };
 }
 
-const describe = ({ person, org }) => {
+// `inherited`: what the person's roles give them; a switch that differs from it is their own exception.
+const describe = async ({ person, org }) => {
   const access = new Set(effectiveAccess(person, org?.type));
+  const { base, permissionOverrides } = await accessFor(person, org);
+  const inherited = new Set(base);
   return {
-    person: { _id: person._id, firstName: person.firstName, lastName: person.lastName, username: person.username, email: person.email, role: person.role },
-    permissions: catalog(person.role, org).map((p) => ({ ...p, on: access.has(p.key) })),
+    person: { _id: person._id, firstName: person.firstName, lastName: person.lastName, username: person.username, email: person.email, role: person.role, roleIds: person.roleIds || [] },
+    permissions: catalog(person.role, org).map((p) => ({ ...p, on: access.has(p.key), inherited: inherited.has(p.key) })),
+    overrides: permissionOverrides,
   };
 };
 
 router.get("/permissions/:userId", asyncHandler(async (req, res) => {
-  res.json(describe(await loadPerson(req)));
+  res.json(await describe(await loadPerson(req)));
 }));
 
 // Body: { permissions: { key: true|false } } changes some switches; { access: [keys] } sets all of them.
@@ -129,10 +140,10 @@ router.put("/permissions/:userId", asyncHandler(async (req, res) => {
   if (blocked) throw httpError(400, `${blocked} can't be given to this member`);
   const change = describeChange(before, next);
   if (change || !Array.isArray(person.access)) {
-    await User.updateOne({ _id: person._id, organizationId }, { $set: { access: next } });
+    await User.updateOne({ _id: person._id, organizationId }, { $set: await saveFields(person, org, next) });
     if (change) await logActivity(req.user._id, organizationId, "permissions_updated", `${person.username}: ${change}`.slice(0, 500), req.ip);
   }
-  res.json(describe(await loadPerson(req)));
+  res.json(await describe(await loadPerson(req)));
 }));
 
 module.exports = router;

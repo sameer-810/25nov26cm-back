@@ -2,7 +2,7 @@ const { logActivity } = require("./activityLogger");
 
 const ID = "[a-f0-9]{24}";
 // Administrative changes recorded after they succeed. Areas that already write their own,
-// richer entry (permissions, feature switches, time approvals, progress, MCQ tests, attendance
+// richer entry (permissions, roles, feature switches, time approvals, progress, MCQ tests, attendance
 // history, lead and ticket transfer records) aren't repeated here.
 const AUDITED = [
   ["POST", new RegExp(`^/api/users/?$`), "user_created"],
@@ -11,9 +11,6 @@ const AUDITED = [
   ["POST", new RegExp(`^/api/users/${ID}/reset-password$`), "user_password_reset"],
   ["PUT", new RegExp(`^/api/users/${ID}/assign-teacher$`), "student_teacher_assigned"],
   ["PUT", new RegExp(`^/api/users/${ID}/location-override$`), "user_location_override_changed"],
-  ["POST", new RegExp(`^/api/roles/?$`), "role_created"],
-  ["PUT", new RegExp(`^/api/roles/${ID}$`), "role_updated"],
-  ["DELETE", new RegExp(`^/api/roles/${ID}$`), "role_deleted"],
   ["PUT", new RegExp(`^/api/leaves/${ID}/approve$`), "leave_reviewed"],
   ["POST", new RegExp(`^/api/policy/?$`), "attendance_policy_created"],
   ["PUT", new RegExp(`^/api/policy/(org-settings|${ID})$`), "attendance_policy_updated"],

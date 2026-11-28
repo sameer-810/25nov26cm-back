@@ -10,6 +10,7 @@ const { normalizeBiometricId } = require("./fkweb");
 const Organization = require("../models/Organization");
 const { MEMBER_FEATURES } = require("./toolAccess");
 const { PERMISSIONS, defaultAccess, cleanAccess, offeredTo } = require("./permissions");
+const { accessFor, cleanRoleIds, cleanOverrides } = require("./roleAccess");
 const { nextMemberCode } = require("./memberCodes");
 const { findAcrossDatabases } = require("./tenancy");
 const { requeueBiometricId } = require("./biometricPunches");
@@ -95,6 +96,25 @@ function accessForNewMember(actorRole, role, orgType, input) {
   return [...access].filter((key) => offeredTo(PERMISSIONS.find((p) => p.key === key), role, orgType));
 }
 
+// A new member's custom roles and permissions. Only an admin assigns roles or exceptions. An explicit
+// switch list (older clients) is stored as exceptions to the combined role permissions; without
+// one, the member gets exactly their roles' permissions plus any legacy member checkboxes.
+async function newMemberAccess(actorRole, targetOrgId, resolved, org, input) {
+  const admin = ["superadmin", "org_admin"].includes(actorRole);
+  const roleIds = admin && input.roleIds !== undefined ? await cleanRoleIds(targetOrgId, input.roleIds) : [];
+  const subject = { role: resolved.role, roleId: resolved.roleId, organizationId: targetOrgId };
+  let options;
+  if (admin && input.permissionOverrides !== undefined) options = { overrides: cleanOverrides(input.permissionOverrides, resolved.role, org?.type) };
+  else if (admin && input.access !== undefined) options = { desired: accessForNewMember(actorRole, resolved.role, org?.type, input) };
+  else {
+    const defaults = new Set(defaultAccess(resolved.role, org?.type));
+    const extras = accessForNewMember(actorRole, resolved.role, org?.type, input).filter((key) => !defaults.has(key));
+    options = { overrides: { allow: extras, deny: [] } };
+  }
+  const state = await accessFor(subject, org, { roleIds, ...options });
+  return { access: state.access, permissionOverrides: state.permissionOverrides, roleIds };
+}
+
 // Current Education is required for students only, and only when it is being set: a student saved
 // before the rule keeps an empty value until someone edits that field.
 function assertEducation(role, education) {
@@ -120,8 +140,8 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
   if (!isValidEmail(email)) throw httpError(400, "A valid email address is required");
 
   const resolved = await resolveRole({ actorRole, targetOrgId, role, roleId });
-  const org = await Organization.findById(targetOrgId).select("type").lean();
-  const access = accessForNewMember(actorRole, resolved.role, org?.type, input);
+  const org = await Organization.findById(targetOrgId).select("type features").lean();
+  const { access, permissionOverrides, roleIds } = await newMemberAccess(actorRole, targetOrgId, resolved, org, input);
   const education = text(input.education);
   assertEducation(resolved.role, education);
   const departmentId = await assertDepartment(input.departmentId, targetOrgId);
@@ -156,7 +176,9 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
     parentWhatsapp: text(input.parentWhatsapp, 40),
     role: resolved.role,
     roleId: resolved.roleId,
+    roleIds,
     access,
+    permissionOverrides,
     organizationId: targetOrgId,
     ...(departmentId ? { departmentId } : {}),
     ...(managerId ? { managerId } : {}),

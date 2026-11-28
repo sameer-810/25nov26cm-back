@@ -9,7 +9,9 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { isReservedRoleName, canManageRole } = require("../utils/roles");
 const User = require("../models/User");
 const { isObjectId, httpError } = require("../utils/identity");
-const { PERMISSIONS, defaultAccess } = require("../utils/permissions");
+const { PERMISSIONS, defaultAccess, offeredTo } = require("../utils/permissions");
+const { cleanRolePermissions, refreshRoleHolders } = require("../utils/roleAccess");
+const { logActivity } = require("../utils/activityLogger");
 
 // Academies have office staff too: employees can be given Batches, Syllabus and the other academy switches.
 const ACADEMIC_ROLES = ["org_admin", "manager", "teacher", "student", "employee"];
@@ -59,10 +61,40 @@ router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (r
     isSystem: { $ne: true },
   }).sort({ createdAt: -1 }).lean();
 
-  // A custom role works as its base role (models/Role.js), so it starts with that role's permissions.
-  const customRoles = dbRoles.map((role) => ({ ...role, permissions: role.baseRole ? roleDefaults(role.baseRole, org?.type) : [] }));
+  const counts = await User.aggregate([
+    { $match: { organizationId: req.user.organizationId, $or: [{ roleIds: { $in: dbRoles.map((r) => r._id) } }, { roleId: { $in: dbRoles.map((r) => r._id) } }] } },
+    { $project: { ids: { $setUnion: [{ $ifNull: ["$roleIds", []] }, { $cond: [{ $ifNull: ["$roleId", false] }, ["$roleId"], []] }] } } },
+    { $unwind: "$ids" },
+    { $group: { _id: "$ids", n: { $sum: 1 } } },
+  ]);
+  const holders = new Map(counts.map((c) => [String(c._id), c.n]));
+  // A custom role grants exactly its own permission list, combined with each holder's other roles.
+  const byKey = new Map(PERMISSIONS.map((p) => [p.key, p]));
+  const customRoles = dbRoles.map((role) => ({
+    ...role,
+    permissionKeys: role.permissions || [],
+    permissions: (role.permissions || []).filter((k) => byKey.has(k) && !byKey.get(k).isModule)
+      .map((k) => ({ _id: k, resource: byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint })),
+    userCount: holders.get(String(role._id)) || 0,
+  }));
 
   res.json([...systemRoles, ...customRoles]);
+}));
+
+// Every permission this organization offers, for the role builder: grouped by module, with the
+// system roles that can use each one (a role's grant only counts for people in those roles).
+router.get("/catalog", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  const org = await Organization.findById(req.user.organizationId).select("type features").lean();
+  // Roles that can hold a granted permission in this kind of organization (org admins have everything).
+  const holderRoles = [...(org?.type === "company" ? COMPANY_ROLES : ACADEMIC_ROLES).filter((r) => r !== "org_admin"), "member"];
+  const items = PERMISSIONS
+    .filter((p) => (!p.academyOnly || org?.type === "academy") && (!p.companyOnly || org?.type === "company"))
+    .map((p) => ({
+      key: p.key, label: p.label, hint: p.hint, module: p.module || null, isModule: !!p.isModule, requires: p.requires || null,
+      roles: holderRoles.filter((r) => offeredTo(p, r, org?.type)),
+      available: !p.feature || org?.features?.[p.feature] !== false,
+    }));
+  res.json(items);
 }));
 
 // Custom roles are organization-specific labels. They carry no built-in
@@ -75,9 +107,11 @@ function validateRoleName(raw) {
   return roleName;
 }
 
-// The built-in role a custom role works as (see models/Role.js).
+// The built-in role a custom role works as (see models/Role.js). Optional: a role used only as a
+// permission bundle needs none.
 function validateBaseRole(value) {
-  const baseRole = String(value || "");
+  if (value === undefined || value === null || value === "") return undefined;
+  const baseRole = String(value);
   if (!canManageRole("org_admin", baseRole)) throw httpError(400, "Choose which built-in role this role works as");
   return baseRole;
 }
@@ -118,13 +152,15 @@ router.post("/", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) =
   const existing = await Role.findOne({ organizationId, roleName }).collation({ locale: "en", strength: 2 });
   if (existing) return res.status(400).json({ message: "Role name already exists" });
 
-  const role = await Role.create({ organizationId, roleName, baseRole, description: String(req.body.description || "").slice(0, 300) });
+  const permissions = req.body.permissions === undefined ? [] : cleanRolePermissions(req.body.permissions);
+  const role = await Role.create({ organizationId, roleName, baseRole, permissions, description: String(req.body.description || "").slice(0, 300) });
   try {
     await replacePermissions(role, organizationId, permissionIds);
   } catch (err) {
     await Role.deleteOne({ _id: role._id });
     throw err;
   }
+  await logActivity(req.user._id, organizationId, "role_created", `${roleName}: ${permissions.join(", ") || "no permissions"}`.slice(0, 500), req.ip);
   res.status(201).json(await withPermissions(role));
 }));
 
@@ -139,19 +175,32 @@ router.put("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res)
   const baseChanged = req.body.baseRole !== undefined && req.body.baseRole !== role.baseRole;
   if (baseChanged) role.baseRole = validateBaseRole(req.body.baseRole);
   const permissionIds = req.body.permissionIds === undefined ? null : await validatePermissionIds(req.body.permissionIds);
+  const before = [...(role.permissions || [])];
+  if (req.body.permissions !== undefined) role.permissions = cleanRolePermissions(req.body.permissions);
+  const permsChanged = before.join() !== (role.permissions || []).join();
 
   await role.save();
   // Everyone holding the custom role now works as the new built-in role.
   if (baseChanged) await User.updateMany({ organizationId: req.user.organizationId, roleId: role._id }, { $set: { role: role.baseRole } });
   if (permissionIds) await replacePermissions(role, req.user.organizationId, permissionIds);
+  // Every holder gets the new permissions at once; their own overrides stay as they are.
+  const refreshed = permsChanged || baseChanged ? await refreshRoleHolders(req.user.organizationId, role._id) : 0;
+  const added = role.permissions.filter((k) => !before.includes(k));
+  const removed = before.filter((k) => !role.permissions.includes(k));
+  const change = [...added.map((k) => `${k}=on`), ...removed.map((k) => `${k}=off`)].join(", ");
+  await logActivity(req.user._id, req.user.organizationId, "role_updated", `${role.roleName}${change ? `: ${change}` : ""}${refreshed ? ` (${refreshed} member(s) updated)` : ""}`.slice(0, 500), req.ip);
   res.json(await withPermissions(role));
 }));
 
 router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Role not found" });
-  const role = await Role.findOneAndDelete({ _id: req.params.id, organizationId: req.user.organizationId, isSystem: { $ne: true } });
+  const { organizationId } = req.user;
+  const held = await User.countDocuments({ organizationId, $or: [{ roleIds: req.params.id }, { roleId: req.params.id }] });
+  if (held) return res.status(409).json({ message: `${held} member(s) still have this role. Remove it from them first.`, userCount: held });
+  const role = await Role.findOneAndDelete({ _id: req.params.id, organizationId, isSystem: { $ne: true } });
   if (!role) return res.status(404).json({ message: "Role not found" });
   await RolePermission.deleteMany({ roleId: role._id });
+  await logActivity(req.user._id, organizationId, "role_deleted", role.roleName, req.ip);
   res.json({ message: "Role deleted" });
 }));
 

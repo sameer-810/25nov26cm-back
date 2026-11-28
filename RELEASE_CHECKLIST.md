@@ -124,6 +124,27 @@ Run these against production only after the backup. All are safe to re-run.
     they link to the ticket; each event can be switched off in Tickets → Settings → General → Email
     Notifications.
 
+14. **Multiple roles per member (roles that grant permissions).** Nothing to migrate; nobody gains or loses
+    access on deploy. New fields: `roles.permissions` (permission keys the role grants), `users.roleIds`
+    (custom roles held on top of the main role) and `users.permissionOverrides` (`{ allow, deny }`).
+    `users.access` is now the calculated result: main-role defaults ∪ every held role's permissions ∪ allow
+    − deny, limited to what the person's built-in role may hold (`utils/roleAccess.js`). It is recalculated
+    when a role, an assignment or an override changes, so enforcement (`can()`) is unchanged. People
+    without `permissionOverrides` have their current `access` read as exceptions to their main role the first
+    time they are recalculated, so the result is identical. "Works as" is now optional: a role without it is
+    a permission bundle and can't be someone's main role. A role still held by anyone can't be deleted (409).
+    New endpoint `GET /api/roles/catalog`; `POST/PUT /api/roles` accept `permissions`; `PUT /api/users/:id`
+    and `POST /api/users` accept `roleIds`, `permissionOverrides` and (edit) `resetPermissions`. Role
+    changes are audited as `role_created`, `role_updated` (with the switches that changed) and `role_deleted`,
+    assignments as `roles_updated`.
+
+15. **Courses on the Syllabus page; academy section on the admin dashboard.** Nothing to migrate. Admins and
+    teachers create and edit courses from Syllabus → New Course / Edit Course; admins archive them (soft delete,
+    batches and progress stay). `GET /api/courses/syllabus` now also returns `description` and `duration`.
+    New `GET /api/dashboard/academy` (org admins and managers, academies with Lectures on): active and upcoming
+    batches with each batch's syllabus completion, average completion, topics awaiting a make-up, and lectures
+    this week. Completion is completed topics ÷ (students × the course's syllabus, or the topics taught so far).
+
 ## 4. After deploying - smoke test (10 minutes)
 
 - [ ] Log in as superadmin, org admin, teacher/manager, student/employee.

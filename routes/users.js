@@ -13,6 +13,7 @@ const {
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 } = require("../utils/members");
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
+const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 const { importMembers } = require("../utils/memberImport");
 
@@ -199,22 +200,39 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
     assertEducation(finalRole, update.education ?? target.education ?? "");
   }
 
+  // Permissions: the combined custom roles, plus this person's own exceptions (utils/roleAccess.js).
   let accessChange = "";
-  if (req.body.access !== undefined) {
-    if (!["superadmin", "org_admin"].includes(actorRole)) return res.status(403).json({ message: "Only an admin can change permissions" });
-    if (finalRole === "org_admin") return res.status(400).json({ message: "Admins always have every permission" });
+  let rolesChange = "";
+  const permissionFields = ["access", "permissionOverrides", "roleIds", "resetPermissions"].filter((f) => req.body[f] !== undefined);
+  const roleSwitched = !!update.role && update.role !== target.role;
+  if (permissionFields.length && !["superadmin", "org_admin"].includes(actorRole)) return res.status(403).json({ message: "Only an admin can change permissions" });
+  if (finalRole === "org_admin" && (req.body.access !== undefined || req.body.permissionOverrides !== undefined)) return res.status(400).json({ message: "Admins always have every permission" });
+  if (permissionFields.length || roleSwitched) {
     const org = await Organization.findById(targetOrgId).select("type features").lean();
-    update.access = cleanAccess(req.body.access, finalRole, org?.type);
-    const shown = grantable(finalRole, org);
-    const was = effectiveAccess(target, org?.type);
-    const blocked = update.access.find((key) => !shown.has(key) && !was.includes(key));
-    if (blocked) return res.status(400).json({ message: `${blocked} is switched off for this organization` });
-    accessChange = describeChange(effectiveAccess(target, org?.type), update.access);
-  } else if (update.role && update.role !== target.role) {
-    // A new role starts with that role's usual switches; the admin adjusts them on the next edit.
-    const org = await Organization.findById(targetOrgId).select("type features").lean();
-    const shown = grantable(finalRole, org);
-    update.access = finalRole === "org_admin" ? [] : defaultAccess(finalRole, org?.type).filter((key) => shown.has(key));
+    const options = {};
+    if (req.body.roleIds !== undefined) options.roleIds = await cleanRoleIds(targetOrgId, req.body.roleIds);
+    if (req.body.access !== undefined) {
+      const desired = cleanAccess(req.body.access, finalRole, org?.type);
+      const shown = grantable(finalRole, org);
+      const was = effectiveAccess(target, org?.type);
+      const blocked = desired.find((key) => !shown.has(key) && !was.includes(key));
+      if (blocked) return res.status(400).json({ message: `${blocked} is switched off for this organization` });
+      options.desired = desired;
+    } else if (req.body.permissionOverrides !== undefined) {
+      options.overrides = cleanOverrides(req.body.permissionOverrides, finalRole, org?.type);
+    } else if (req.body.resetPermissions === true || roleSwitched) {
+      // Reset to Role Defaults; a new system role also starts from its roles' permissions.
+      options.reset = true;
+    }
+    const subject = { ...target.toObject(), role: finalRole, roleId: update.roleId !== undefined ? update.roleId : target.roleId };
+    const state = await accessFor(subject, org, options);
+    update.access = state.access;
+    update.permissionOverrides = state.permissionOverrides;
+    if (options.roleIds) {
+      const before = assignedRoleIds({ roleIds: target.roleIds });
+      if (before.slice().sort().join() !== options.roleIds.slice().sort().join()) rolesChange = `roles: ${options.roleIds.length} assigned (was ${before.length})`;
+      update.roleIds = options.roleIds;
+    }
     accessChange = describeChange(effectiveAccess(target, org?.type), update.access);
   }
   // Only an employee reports to a manager.
@@ -235,6 +253,7 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
   await target.save();
   if (target.biometricId) await requeueBiometricId(targetOrgId, target.biometricId);
   if (accessChange) await logActivity(req.user._id, targetOrgId, "permissions_updated", `${target.username}: ${accessChange}`.slice(0, 500), req.ip);
+  if (rolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${rolesChange}`.slice(0, 500), req.ip);
 
   if (Array.isArray(req.body.assignedSchedules)) {
     const wanted = new Set(req.body.assignedSchedules.map(String));
