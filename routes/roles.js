@@ -68,15 +68,15 @@ router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (r
     { $group: { _id: "$ids", n: { $sum: 1 } } },
   ]);
   const holders = new Map(counts.map((c) => [String(c._id), c.n]));
-  // A custom role grants exactly its own permission list, combined with each holder's other roles.
+  // What someone holding the role as their main role gets: its built-in role's defaults (when it
+  // works as one) plus its own permissions. permissionKeys is the role's own list, for the builder.
   const byKey = new Map(PERMISSIONS.map((p) => [p.key, p]));
-  const customRoles = dbRoles.map((role) => ({
-    ...role,
-    permissionKeys: role.permissions || [],
-    permissions: (role.permissions || []).filter((k) => byKey.has(k) && !byKey.get(k).isModule)
-      .map((k) => ({ _id: k, resource: byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint })),
-    userCount: holders.get(String(role._id)) || 0,
-  }));
+  const customRoles = dbRoles.map((role) => {
+    const base = role.baseRole ? roleDefaults(role.baseRole, org?.type) : [];
+    const own = (role.permissions || []).filter((k) => byKey.has(k) && !byKey.get(k).isModule && !base.some((b) => b._id === k))
+      .map((k) => ({ _id: k, resource: byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint }));
+    return { ...role, permissionKeys: role.permissions || [], permissions: [...base, ...own], userCount: holders.get(String(role._id)) || 0 };
+  });
 
   res.json([...systemRoles, ...customRoles]);
 }));
