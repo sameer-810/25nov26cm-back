@@ -83,3 +83,26 @@ describe("courses from the Syllabus page", () => {
     assert.ok(!(await ok(api.get("/api/courses/syllabus", { token: w.adminA }))).some((c) => c._id === made._id));
   });
 });
+
+describe("a batch's end date comes from its course's duration", () => {
+  const newBatch = (courseId, extra = {}) => api.post("/api/batches", { token: w.adminA, body: {
+    courseId, teacherId: w.teacher1.user._id, batchName: `Dur ${w.tag} ${Math.random()}`, startDate: "2026-01-01", status: "upcoming", ...extra,
+  } });
+
+  test("no end date needed: a 3-month course from 1 Jan ends 31 Mar, and moving the start moves the end", async () => {
+    const threeMonths = await ok(api.post("/api/courses", { token: w.adminA, body: { title: `Quarter ${w.tag}`, duration: "3 month" } }), 201);
+    const made = await ok(newBatch(threeMonths._id), 201);
+    assert.equal(made.endDate, "2026-03-31");
+    const moved = await ok(api.put(`/api/batches/${made._id}`, { token: w.adminA, body: { startDate: "2026-02-01" } }));
+    assert.equal(moved.endDate, "2026-04-30");
+  });
+
+  test("a course without a usable duration still needs an end date", async () => {
+    const open = await ok(api.post("/api/courses", { token: w.adminA, body: { title: `Open ${w.tag}`, duration: "self-paced" } }), 201);
+    const refused = await newBatch(open._id);
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(refused.body.message, /duration/);
+    const given = await ok(newBatch(open._id, { endDate: "2026-06-30" }), 201);
+    assert.equal(given.endDate, "2026-06-30");
+  });
+});

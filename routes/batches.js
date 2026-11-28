@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const Batch = require("../models/Batch");
 const Course = require("../models/Course");
+const { endDateFor } = require("../utils/academy/duration");
 const User = require("../models/User");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
@@ -53,6 +54,13 @@ router.get("/:id", asyncHandler(async (req, res) => {
   return res.json(batch);
 }));
 
+// A batch ends when its course does: the course's duration counted from the start date. An explicit
+// end date is only needed for a course without a usable duration (utils/academy/duration.js).
+async function courseEndDate(courseId, organizationId, startDate) {
+  const course = await Course.findOne({ _id: courseId, organizationId }).select("duration").lean();
+  return endDateFor(startDate, course?.duration);
+}
+
 function validateDates(startDate, endDate) {
   if (!isValidDateString(startDate) || !isValidDateString(endDate)) throw httpError(400, "Dates must be valid YYYY-MM-DD values");
   if (endDate < startDate) throw httpError(400, "End date cannot be before start date");
@@ -60,17 +68,19 @@ function validateDates(startDate, endDate) {
 
 router.post("/", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
   const { organizationId, role, _id } = req.user;
-  const { courseId, batchName, startDate, endDate, schedule, students, status } = req.body;
-  if (!courseId || !batchName || !startDate || !endDate) {
-    return res.status(400).json({ message: "courseId, batchName, startDate, endDate are required" });
+  const { courseId, batchName, startDate, schedule, students, status } = req.body;
+  if (!courseId || !batchName || !startDate) {
+    return res.status(400).json({ message: "courseId, batchName and startDate are required" });
   }
+  const [course] = await assertInOrganization(Course, courseId, organizationId, "courseId");
+  const endDate = req.body.endDate || await courseEndDate(course, organizationId, startDate);
+  if (!endDate) return res.status(400).json({ message: "Set the course's duration (e.g. 3 months) on the Syllabus page, or choose an end date" });
   validateDates(startDate, endDate);
 
   // A teacher can only create batches for themselves.
   const requestedTeacher = role === "teacher" ? String(_id) : req.body.teacherId;
   if (!requestedTeacher) return res.status(400).json({ message: "teacherId is required" });
 
-  const [course] = await assertInOrganization(Course, courseId, organizationId, "courseId");
   const [teacherId] = await assertOrgUsers(requestedTeacher, organizationId, "teacherId", { roles: ["teacher", "org_admin"] });
   const studentIds = await assertOrgUsers(students, organizationId, "students", { roles: ["student"] });
 
@@ -98,6 +108,11 @@ router.put("/:id", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) =>
   if (!batch) return res.status(404).json({ message: "Batch not found" });
 
   const fields = pick(req.body, ["batchName", "startDate", "endDate", "schedule", "status"]);
+  // A new start date moves the end with it, by the course's duration, unless an end date was given.
+  if (fields.startDate && fields.startDate !== batch.startDate && !fields.endDate) {
+    const end = await courseEndDate(batch.courseId, organizationId, fields.startDate);
+    if (end) fields.endDate = end;
+  }
   if (req.body.isActive !== undefined) {
     if (role !== "org_admin") return res.status(403).json({ message: "Only organization admins can archive a batch" });
     fields.isActive = Boolean(req.body.isActive);
