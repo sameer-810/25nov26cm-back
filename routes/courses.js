@@ -72,7 +72,7 @@ router.get("/syllabus", requireAcademy("lectures"), asyncHandler(async (req, res
   assertPageAccess(user, "syllabus");
   const ids = await syllabusCourseIds(user);
   const courses = await Course.find({ organizationId: user.organizationId, isActive: true, ...(ids ? { _id: { $in: ids } } : {}) })
-    .select("title imageUrl createdBy").sort({ title: 1 }).limit(500).lean();
+    .select("title description duration imageUrl createdBy").sort({ title: 1 }).limit(500).lean();
   // The same rule as canEditCourse, with one query for all of them.
   const taught = new Set((await Batch.distinct("courseId", { organizationId: user.organizationId, teacherId: user._id, isActive: true })).map(String));
   res.json(courses.map((c) => ({

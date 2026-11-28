@@ -12,6 +12,8 @@ const { getOrgToday } = require("../utils/orgTime");
 const { teamMemberFilter } = require("../utils/team");
 const { periodRange, normalizePeriod, memberAttendanceStats } = require("../utils/attendanceStats");
 const { balanceFor, yearLeavesFilter } = require("../utils/leaveBalance");
+const { requireAcademy } = require("../utils/academy/access");
+const { academyOverview } = require("../utils/academy/overview");
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -117,6 +119,12 @@ router.get("/org", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHa
     workingDays: workingDays.length,
     allMembers,
   });
+}));
+
+// Academy section of the admin dashboard (only for academies with Lectures switched on).
+router.get("/academy", ...roleMiddleware("org_admin", "manager"), requireAcademy("lectures"), asyncHandler(async (req, res) => {
+  const orgId = requireOrg(req);
+  res.json(await academyOverview(orgId, await getOrgToday(orgId)));
 }));
 
 router.get("/org/drilldown", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHandler(async (req, res) => {

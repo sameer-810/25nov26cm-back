@@ -233,15 +233,20 @@ async function assignedLectureCounts(organizationId, studentId, batchIds, range)
 }
 
 // Topics the given students missed and haven't recovered yet, oldest first, for the recovery list.
-async function pendingRecoveries(organizationId, studentIds, { batchId } = {}) {
+// The pending topics of lectures a student missed (absent, or check-in denied): they need a make-up.
+async function recoveryQuery(organizationId, studentIds, batchId) {
   const missedRecords = await LectureAttendance.find({ organizationId, kind: "regular", status: { $in: MISSED }, ...(studentIds ? { studentId: { $in: studentIds } } : {}), ...(batchId ? { batchId } : {}) })
     .select("lectureId studentId status").lean();
-  if (!missedRecords.length) return [];
-  const status = new Map(missedRecords.map((a) => [`${a.studentId}:${a.lectureId}`, a.status]));
-  const topics = await StudentTopic.find({
-    organizationId, status: "pending",
-    $or: missedRecords.map((a) => ({ studentId: a.studentId, originalLectureId: a.lectureId })),
-  })
+  if (!missedRecords.length) return null;
+  const filter = { organizationId, status: "pending", $or: missedRecords.map((a) => ({ studentId: a.studentId, originalLectureId: a.lectureId })) };
+  return { missedRecords, filter };
+}
+
+async function pendingRecoveries(organizationId, studentIds, { batchId } = {}) {
+  const found = await recoveryQuery(organizationId, studentIds, batchId);
+  if (!found) return [];
+  const status = new Map(found.missedRecords.map((a) => [`${a.studentId}:${a.lectureId}`, a.status]));
+  const topics = await StudentTopic.find(found.filter)
     .populate("studentId", "firstName lastName username userId photoUrl")
     .populate("lecturerId", "firstName lastName")
     .populate({ path: "originalLectureId", select: "title subject portion date startTime batchId", populate: { path: "batchId", select: "batchName" } })
@@ -249,7 +254,13 @@ async function pendingRecoveries(organizationId, studentIds, { batchId } = {}) {
   return topics.map((t) => ({ ...t, attendanceStatus: status.get(`${t.studentId?._id}:${t.originalLectureId?._id}`) || "absent" }));
 }
 
+// How many topics await a make-up, without loading them (dashboard counts).
+async function pendingRecoveryCount(organizationId) {
+  const found = await recoveryQuery(organizationId);
+  return found ? StudentTopic.countDocuments(found.filter) : 0;
+}
+
 module.exports = {
-  topicKeyOf, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveries,
+  topicKeyOf, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveries, pendingRecoveryCount,
   lectureStudentIds, checkInsFor, note, nameOf,
 };

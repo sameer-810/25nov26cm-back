@@ -1,0 +1,85 @@
+const { test, before, after, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const { startServer, makeClient, buildWorld, createUser } = require("./helpers");
+
+let server;
+let api;
+let w;
+let course;
+let batch;
+
+const ok = async (promise, status = 200) => {
+  const res = await promise;
+  assert.equal(res.status, status, JSON.stringify(res.body));
+  return res.body;
+};
+
+// Today on the organization's clock (UTC unless an admin set a time zone), so the lecture is this week.
+const today = new Date().toISOString().slice(0, 10);
+
+before(async () => {
+  server = await startServer();
+  api = makeClient(server.baseUrl);
+  w = await buildWorld(api);
+  const students = [];
+  for (const letter of ["a", "b", "c", "d"]) {
+    students.push(await createUser(api, w.adminA, { username: `ad${letter}${w.tag}`, firstName: "Stu", lastName: letter, role: "student" }, { tools: false }));
+  }
+  course = await ok(api.post("/api/courses", { token: w.adminA, body: { title: `Web Basics ${w.tag}` } }), 201);
+  batch = await ok(api.post("/api/batches", { token: w.adminA, body: {
+    courseId: course._id, teacherId: w.teacher1.user._id, batchName: `Morning ${w.tag}`, startDate: "2026-10-01", endDate: "2026-12-31",
+    students: students.map((s) => s.user._id), status: "active",
+  } }), 201);
+  const html = await ok(api.post(`/api/progress/courses/${course._id}/topics`, { token: w.teacher1.token, body: { title: "HTML" } }), 201);
+  await ok(api.post(`/api/progress/courses/${course._id}/topics`, { token: w.teacher1.token, body: { title: "CSS" } }), 201);
+  const lecture = await ok(api.post("/api/lectures", { token: w.teacher1.token, body: {
+    batchId: batch._id, title: "HTML", topicId: html._id, date: today, startTime: "09:00", endTime: "10:00",
+  } }), 201);
+  await ok(api.post(`/api/lectures/${lecture._id}/attendance`, { token: w.teacher1.token, body: { records: [
+    ...students.slice(0, 3).map((s) => ({ studentId: s.user._id, status: "present" })),
+    { studentId: students[3].user._id, status: "absent" },
+  ] } }));
+});
+
+after(async () => {
+  if (server) await server.stop();
+});
+
+describe("academy section of the admin dashboard", () => {
+  test("batch completion, make-ups owed and this week's lectures come from real progress", async () => {
+    const overview = await ok(api.get("/api/dashboard/academy", { token: w.adminA }));
+    const row = overview.batches.find((b) => b._id === batch._id);
+    assert.ok(row, "the active batch is listed");
+    assert.equal(row.students, 4);
+    assert.equal(row.portion, 2, "the syllabus is the portion");
+    // 3 of 4 students completed 1 of 2 topics: 3 / 8.
+    assert.equal(row.progress, 38);
+    assert.equal(row.course, course.title);
+    assert.ok(overview.activeBatches >= 1);
+    assert.ok(overview.studentsEnrolled >= 4);
+    assert.ok(overview.pendingRecovery >= 1, "the absent student owes a make-up");
+    assert.ok(overview.lecturesThisWeek >= 1);
+  });
+
+  test("only academy admins and managers see it", async () => {
+    assert.equal((await api.get("/api/dashboard/academy", { token: w.teacher1.token })).status, 403);
+    assert.notEqual((await api.get("/api/dashboard/academy", { token: w.adminC })).status, 200, "a company has no academy section");
+  });
+});
+
+describe("courses from the Syllabus page", () => {
+  test("a teacher creates and edits a course and sees it on the Syllabus; only an admin archives it", async () => {
+    const made = await ok(api.post("/api/courses", { token: w.teacher1.token, body: { title: `Python ${w.tag}`, duration: "3 months", description: "Basics" } }), 201);
+    const edited = await ok(api.put(`/api/courses/${made._id}`, { token: w.teacher1.token, body: { duration: "4 months" } }));
+    assert.equal(edited.duration, "4 months");
+
+    const listed = (await ok(api.get("/api/courses/syllabus", { token: w.teacher1.token }))).find((c) => c._id === made._id);
+    assert.ok(listed, "the creator sees their new course");
+    assert.equal(listed.canEdit, true);
+    assert.equal(listed.description, "Basics");
+
+    assert.equal((await api.del(`/api/courses/${made._id}`, { token: w.teacher1.token })).status, 403);
+    await ok(api.del(`/api/courses/${made._id}`, { token: w.adminA }));
+    assert.ok(!(await ok(api.get("/api/courses/syllabus", { token: w.adminA }))).some((c) => c._id === made._id));
+  });
+});
