@@ -16,6 +16,7 @@ const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, granta
 const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 const { importMembers } = require("../utils/memberImport");
+const { importStudents } = require("../utils/studentImport");
 
 const router = express.Router();
 
@@ -115,6 +116,15 @@ router.post("/import", ...roleMiddleware("org_admin"), asyncHandler(async (req, 
   res.status(dryRun ? 200 : 201).json(report);
 }));
 
+// Student sheet import (name, contact, fees), admin only. utils/studentImport.js creates each
+// student with a fee invoice and the payment already received. Body: { rows, dryRun }.
+router.post("/import-students", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  const dryRun = req.body.dryRun === true;
+  const report = await importStudents({ user: req.user, rows: req.body.rows, dryRun });
+  if (!dryRun) await logActivity(req.user._id, req.user.organizationId, "students_imported", `${report.created} of ${report.total} rows imported, ${report.invoices} fee invoices`, req.ip);
+  res.status(dryRun ? 200 : 201).json(report);
+}));
+
 // An employee reports to an active manager of the same organization; nobody else reports to anyone.
 async function managerFor(value, role, organizationId, selfId) {
   if (value === null || value === "") return null;
@@ -167,6 +177,7 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
     if (req.body[field] !== undefined) update[field] = text(req.body[field], 40);
   }
   if (req.body.education !== undefined) update.education = text(req.body.education);
+  if (req.body.location !== undefined) update.location = text(req.body.location);
   // User IDs are numbered by the server when a member is created and never change afterwards.
   if (req.body.biometricId !== undefined) {
     update.biometricId = biometricIdFrom(req.body.biometricId);

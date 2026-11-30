@@ -178,5 +178,5 @@ async function reversePayment(organizationId, paymentId, actor, input) {
 
 module.exports = {
   INVOICE_STATUSES, minorAmount, formatMinor, invoiceStatus, withStatus, statusFilter, formatInvoiceKey, nextInvoiceKey,
-  invoiceDetail, receiptDetail, recordPayment, reversePayment, studentAccount,
+  invoiceDetail, receiptDetail, recordPayment, reversePayment, studentAccount, inTransaction,
 };

@@ -20,6 +20,8 @@ const userSchema = new mongoose.Schema(
     biometricId: { type: String, trim: true, default: "" },
     phone: { type: String, trim: true, default: "" },
     education: { type: String, trim: true, default: "" },
+    // Where the student is (city or branch); set by the admin or the student import.
+    location: { type: String, trim: true, default: "" },
     studentWhatsapp: { type: String, trim: true, default: "" },
     parentWhatsapp: { type: String, trim: true, default: "" },
     role: { type: String, required: true },

@@ -172,6 +172,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
     biometricId,
     phone: text(input.phone, 40),
     education,
+    location: text(input.location),
     studentWhatsapp: text(input.studentWhatsapp, 40),
     parentWhatsapp: text(input.parentWhatsapp, 40),
     role: resolved.role,
