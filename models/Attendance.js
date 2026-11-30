@@ -24,7 +24,8 @@ const attendanceSchema = new mongoose.Schema(
       checkIn: { type: Date },
       checkOut: { type: Date },
       checkInSource: { type: String, enum: ATTENDANCE_SOURCES },
-      checkOutSource: { type: String, enum: ATTENDANCE_SOURCES },
+      // "auto": nobody checked out, so the session was closed 24 hours after check-in (jobs/autoClose.js).
+      checkOutSource: { type: String, enum: [...ATTENDANCE_SOURCES, "auto"] },
     }],
     markedAt: { type: Date, default: Date.now },
     markedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
@@ -34,5 +35,7 @@ const attendanceSchema = new mongoose.Schema(
 
 attendanceSchema.index({ userId: 1, date: 1, policyId: 1 }, { unique: true });
 attendanceSchema.index({ organizationId: 1, date: 1 });
+// Finds records with a session still open (its checkOut is missing) for the auto check-out job.
+attendanceSchema.index({ "sessions.checkOut": 1 });
 
 module.exports = tenantModel("Attendance", attendanceSchema);

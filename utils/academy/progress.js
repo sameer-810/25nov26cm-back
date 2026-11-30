@@ -13,7 +13,21 @@ const { can } = require("../permissions");
 
 const nameOf = (user) => `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.username || "";
 const note = (user, action, text = "") => ({ action, note: String(text).slice(0, 500), byUserId: user._id, byName: nameOf(user), at: new Date() });
-const topicKeyOf = (lecture) => (lecture.topicId ? `topic:${lecture.topicId}` : `lecture:${lecture._id}`);
+// The syllabus topics a lecture covered: its list, or the one topic of a lecture saved before lectures had several.
+const coveredIds = (lecture) => (lecture.coveredTopics?.length ? lecture.coveredTopics.map((c) => c.topicId) : lecture.topicId ? [lecture.topicId] : []);
+const keysOf = (lecture, ids = coveredIds(lecture)) => (ids.length ? ids.map((id) => `topic:${id}`) : [`lecture:${lecture._id}`]);
+
+// What a lecture gives each student who attends: one record per syllabus topic it covered (topic:<id>,
+// so a topic is completed once however many lectures teach it), or one for the lecture itself.
+async function lectureTopics(lecture) {
+  const ids = coveredIds(lecture);
+  if (!ids.length) return [{ key: `lecture:${lecture._id}`, topicId: null, title: lecture.title, subject: lecture.subject || "" }];
+  const found = new Map((await CourseTopic.find({ _id: { $in: ids } }).select("title subject").lean()).map((t) => [String(t._id), t]));
+  return ids.map((id) => {
+    const t = found.get(String(id));
+    return { key: `topic:${id}`, topicId: id, title: t?.title || lecture.title, subject: t?.subject || lecture.subject || "" };
+  });
+}
 
 // ---- Who sees which students ----
 
@@ -42,11 +56,10 @@ async function loadStudent(user, studentId) {
 
 // ---- Marking a lecture ----
 
-async function syncTopic(lecture, batch, studentId, present, user) {
-  const key = topicKeyOf(lecture);
+async function syncTopic(lecture, batch, studentId, present, user, { key, topicId, title, subject }) {
   const base = {
     organizationId: lecture.organizationId, studentId, courseId: batch.courseId || null, batchId: lecture.batchId,
-    topicKey: key, topicId: lecture.topicId || null, topicTitle: lecture.title, subject: lecture.subject || "",
+    topicKey: key, topicId, topicTitle: title, subject,
     originalLectureId: lecture._id, originalDate: lecture.date, lecturerId: lecture.teacherId,
   };
   const topic = await StudentTopic.findOneAndUpdate(
@@ -96,6 +109,7 @@ async function markAttendance(lecture, records, user) {
   const ids = await lectureStudentIds(lecture);
   const enrolled = new Set(ids.map(String));
   const checkIns = await checkInsFor(lecture, ids);
+  const topics = await lectureTopics(lecture);
   const seen = new Set();
   for (const r of records) {
     if (!enrolled.has(String(r?.studentId))) throw httpError(400, "Every student must be one this lecture was for");
@@ -128,7 +142,7 @@ async function markAttendance(lecture, records, user) {
       Object.assign(existing, { status: r.status, method, markedBy: user._id, markedAt: new Date() });
       await existing.save();
     }
-    await syncTopic(lecture, batch, r.studentId, r.status === "present", user);
+    for (const topic of topics) await syncTopic(lecture, batch, r.studentId, r.status === "present", user, topic);
   }
   if (lecture.status === "scheduled") await Lecture.updateOne({ _id: lecture._id }, { $set: { status: "completed" } });
 }
@@ -147,8 +161,9 @@ async function recordMakeup(lecture, studentId, { date, notes, startTime, durati
   if (!Number.isInteger(minutes) || minutes < 0 || minutes > 600) throw httpError(400, "Duration must be between 0 and 600 minutes");
   const absence = await LectureAttendance.findOne({ lectureId: lecture._id, studentId: String(studentId), kind: "regular", status: { $in: MISSED } });
   if (!absence) throw httpError(400, "Only a student marked absent for this lecture can attend a make-up");
-  const topic = await StudentTopic.findOne({ organizationId: lecture.organizationId, studentId: absence.studentId, topicKey: topicKeyOf(lecture) });
-  if (topic?.status === "completed") throw httpError(409, `This topic was already completed on ${topic.completedDate}`);
+  const topics = await StudentTopic.find({ organizationId: lecture.organizationId, studentId: absence.studentId, topicKey: { $in: keysOf(lecture) } });
+  const pending = topics.filter((t) => t.status === "pending");
+  if (topics.length && !pending.length) throw httpError(409, `This lecture's topics were already completed on ${topics[0].completedDate}`);
   let makeup;
   try {
     makeup = await LectureAttendance.create({
@@ -160,12 +175,35 @@ async function recordMakeup(lecture, studentId, { date, notes, startTime, durati
     if (err.code === 11000) throw httpError(409, "A make-up is already recorded for this student and lecture");
     throw err;
   }
-  if (topic) {
+  for (const topic of pending) {
     Object.assign(topic, { status: "completed", completedDate: date, completedVia: "makeup", completedLectureId: lecture._id });
     topic.history.push(note(user, "completed", `Make-up on ${date} for the lecture of ${lecture.date}`));
     await topic.save();
   }
   return makeup;
+}
+
+// The lecture's topics changed after attendance was marked. Students marked for it get the topics added;
+// the topics taken off lose this lecture's credit: a record this lecture made is removed unless something
+// else (a make-up, another lecture) completed it, and one only this lecture completed goes back to pending.
+async function resyncLectureTopics(lecture, previousIds, user) {
+  const marks = await LectureAttendance.find({ lectureId: lecture._id, kind: "regular" }).select("studentId status").lean();
+  if (!marks.length) return;
+  const { organizationId } = lecture;
+  const topics = await lectureTopics(lecture);
+  const now = new Set(topics.map((t) => t.key));
+  const removed = keysOf(lecture, previousIds).filter((k) => !now.has(k));
+  if (removed.length) {
+    await StudentTopic.deleteMany({ organizationId, topicKey: { $in: removed }, originalLectureId: lecture._id, $or: [{ status: "pending" }, { completedLectureId: lecture._id, completedVia: "lecture" }] });
+    await StudentTopic.updateMany(
+      { organizationId, topicKey: { $in: removed }, completedLectureId: lecture._id, completedVia: "lecture" },
+      { $set: { status: "pending", completedDate: "", completedVia: "", completedLectureId: null }, $push: { history: note(user, "reopened", `Taken off ${lecture.title} on ${lecture.date}`) } },
+    );
+  }
+  const batch = await Batch.findOne({ _id: lecture.batchId, organizationId }).select("courseId").lean();
+  for (const m of marks) {
+    for (const topic of topics) await syncTopic(lecture, batch, m.studentId, m.status === "present", user, topic);
+  }
 }
 
 // ---- Reading progress ----
@@ -261,6 +299,6 @@ async function pendingRecoveryCount(organizationId) {
 }
 
 module.exports = {
-  topicKeyOf, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveries, pendingRecoveryCount,
+  coveredIds, lectureTopics, resyncLectureTopics, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveries, pendingRecoveryCount,
   lectureStudentIds, checkInsFor, note, nameOf,
 };

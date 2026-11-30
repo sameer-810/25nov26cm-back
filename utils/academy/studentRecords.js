@@ -22,6 +22,7 @@ const LECTURE_VIEW = [
   { path: "batchId", select: "batchName" },
   { path: "teacherId", select: "firstName lastName" },
   { path: "topicId", select: "title subject" },
+  { path: "coveredTopics.topicId", select: "title subject" },
 ];
 const dateRange = ({ from, to }) => (from || to ? { date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {});
 

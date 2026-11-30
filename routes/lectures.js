@@ -11,7 +11,7 @@ const { notifyMultiple } = require("../utils/notifier");
 const { requireAcademy, allowRoles, optionalText, requiredText, oneOf, dateOrEmpty } = require("../utils/academy/access");
 const { studentLectures, studentLecture, dateRange, LECTURE_VIEW } = require("../utils/academy/studentRecords");
 const LectureAttendance = require("../models/LectureAttendance");
-const { markAttendance, recordMakeup, lectureStudentIds, checkInsFor } = require("../utils/academy/progress");
+const { markAttendance, recordMakeup, lectureStudentIds, checkInsFor, coveredIds, resyncLectureTopics } = require("../utils/academy/progress");
 const { teaching, saveWithoutClash, settleTimerLecture } = require("../utils/academy/lectureRecords");
 const { logActivity } = require("../utils/activityLogger");
 const { getOrgToday } = require("../utils/orgTime");
@@ -111,7 +111,7 @@ router.post("/", staffOnly, asyncHandler(async (req, res) => {
     ...schedule({}, body),
     room: optionalText(body.room, "Room or link", 300),
     notes: optionalText(body.notes, "Notes", 2000),
-    ...(await teaching(body, batch._id, user.organizationId)),
+    ...(await teaching(body, batch._id, user.organizationId, { user })),
     eligibleStudents: batch.students,
     createdBy: user._id,
   });
@@ -153,8 +153,11 @@ router.put("/:id", staffOnly, asyncHandler(async (req, res) => {
     }
     lecture.status = status;
   }
-  Object.assign(lecture, await teaching(body, lecture.batchId, user.organizationId));
+  const before = coveredIds(lecture).map(String);
+  Object.assign(lecture, await teaching(body, lecture.batchId, user.organizationId, { user, previous: lecture.coveredTopics || [] }));
   await saveWithoutClash(lecture);
+  const after = coveredIds(lecture).map(String);
+  if (before.length !== after.length || before.some((id, i) => id !== after[i])) await resyncLectureTopics(lecture, before, user);
   res.json(await lecture.populate(LECTURE_VIEW));
 }));
 

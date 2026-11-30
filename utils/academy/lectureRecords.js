@@ -11,20 +11,32 @@ const { optionalText, requiredText } = require("./access");
 
 // Shared by the Lectures page and the Time Tracking lecture timer, so a lecture is made one way.
 
-// What was taught. A syllabus topic must belong to the batch's course.
-async function teaching(body, batchId, organizationId) {
+// What was taught. topicIds lists the syllabus topics (topicId, from older screens, names one); each must
+// belong to the batch's course. A topic the lecture already had keeps who ticked it and when, and stays
+// even if it has since been removed from the syllabus. previous: the lecture's coveredTopics so far.
+async function teaching(body, batchId, organizationId, { user = null, previous = [] } = {}) {
   const out = {};
   if (body.subject !== undefined) out.subject = optionalText(body.subject, "Subject", 200);
   if (body.portion !== undefined) out.portion = optionalText(body.portion, "Portion taught", 1000);
   if (body.description !== undefined) out.description = optionalText(body.description, "Description", 2000);
-  if (body.topicId !== undefined) {
-    if (body.topicId === null || body.topicId === "") out.topicId = null;
-    else {
+  const ids = body.topicIds !== undefined ? body.topicIds
+    : body.topicId !== undefined ? (body.topicId ? [body.topicId] : []) : undefined;
+  if (ids !== undefined) {
+    if (!Array.isArray(ids) || ids.length > 500 || ids.some((id) => !isObjectId(String(id)))) throw httpError(400, "Choose topics from this batch's course");
+    const unique = [...new Set(ids.map(String))];
+    const kept = new Map(previous.map((c) => [String(c.topicId), { topicId: c.topicId, markedBy: c.markedBy, markedAt: c.markedAt }]));
+    const added = unique.filter((id) => !kept.has(id));
+    if (added.length) {
       const batch = await Batch.findOne({ _id: batchId, organizationId }).select("courseId").lean();
-      const topic = isObjectId(String(body.topicId)) && await CourseTopic.findOne({ _id: String(body.topicId), organizationId, courseId: batch?.courseId, isActive: true }).lean();
-      if (!topic) throw httpError(400, "Choose a topic from this batch's course");
-      out.topicId = topic._id;
+      const found = await CourseTopic.countDocuments({ _id: { $in: added }, organizationId, courseId: batch?.courseId, isActive: true });
+      if (found !== added.length) throw httpError(400, "Choose topics from this batch's course");
     }
+    out.coveredTopics = unique.map((id) => kept.get(id) || { topicId: id, markedBy: user?._id, markedAt: new Date() });
+    out.topicId = unique[0] || null;
+  }
+  if (body.customTopics !== undefined) {
+    if (!Array.isArray(body.customTopics) || body.customTopics.length > 50) throw httpError(400, "Add at most 50 custom topics");
+    out.customTopics = [...new Set(body.customTopics.map((t) => optionalText(t, "Custom topic", 300)).filter(Boolean))];
   }
   return out;
 }
@@ -96,7 +108,7 @@ async function createTimerLecture(user, body, timeBreak) {
     endTime: endAfter(timeBreak.startTime, timeBreak.startTime, false),
     status: "in_progress",
     source: "timer",
-    ...(await teaching(body, batch._id, user.organizationId)),
+    ...(await teaching(body, batch._id, user.organizationId, { user })),
     eligibleStudents: batch.students,
     timeBreakId: timeBreak._id,
     startedAt: timeBreak.startedAt,

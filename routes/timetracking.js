@@ -14,7 +14,7 @@ const { can } = require("../utils/permissions");
 const { logActivity } = require("../utils/activityLogger");
 const { teamMemberIds } = require("../utils/team");
 const {
-  calcDuration, assertNoOverlap, historyItem, workFields, canApprove, approvableUserIds, loadApprovable,
+  calcDuration, assertNoOverlap, historyItem, workFields, canApprove, approvableUserIds, loadApprovable, stopTimer, TIMER_LIMIT_MS,
 } = require("../utils/timeEntries");
 const { BREAKS, LECTURES, runningAway, awayMessage, stopAway, lectureOptions, startLecture, stopLecture } = require("../utils/timeLectures");
 
@@ -49,7 +49,13 @@ async function assertLocation(req) {
 // ---- Timer: measured by the server's clock, so it counts without approval. ----
 
 router.get("/timer", asyncHandler(async (req, res) => {
-  res.json(await TimeEntry.findOne({ userId: req.user._id, status: "running" }));
+  const entry = await TimeEntry.findOne({ userId: req.user._id, status: "running" });
+  // Past its 3-hour limit and the job hasn't run yet: stop it now, as the job would.
+  if (entry && Date.now() - entry.startedAt >= TIMER_LIMIT_MS) {
+    await stopTimer(entry, new Date()).catch((err) => { if (err.statusCode !== 409) throw err; });
+    return res.json(null);
+  }
+  res.json(entry);
 }));
 
 router.post("/timer/start", asyncHandler(async (req, res) => {
@@ -86,24 +92,8 @@ router.post("/timer/stop", asyncHandler(async (req, res) => {
   const entry = await TimeEntry.findOne({ userId: req.user._id, status: "running" });
   if (!entry) throw httpError(404, "No timer is running");
   await assertLocation(req);
-  res.json(await stopTimer(req.user, entry, new Date()));
+  res.json(await stopTimer(entry, new Date(), req.user));
 }));
-
-// Saves a running work timer as of `now`. Used by Stop and by Start Break.
-async function stopTimer(user, entry, now) {
-  const { date, time } = partsInZone(now, await getOrgTimezone(user.organizationId));
-  const minutes = Math.max(1, Math.round((now - entry.startedAt) / 60000));
-  const overnight = date !== entry.date;
-  await assertNoOverlap(entry.userId, entry.date, entry.startTime, time, overnight, entry._id);
-  // Only the request that flips it from running stops it; a double click finds nothing to stop.
-  const stopped = await TimeEntry.findOneAndUpdate(
-    { _id: entry._id, status: "running" },
-    { $set: { endTime: time, overnight, duration: minutes, status: "approved" }, $push: { history: historyItem(user, "stopped") } },
-    { new: true },
-  );
-  if (!stopped) throw httpError(409, "This timer was already stopped");
-  return stopped;
-}
 
 // Completed breaks or lectures for a date range: your own, or a member's for those who may read team time.
 const listAway = (kind) => asyncHandler(async (req, res) => {
@@ -135,7 +125,7 @@ router.post("/break/start", asyncHandler(async (req, res) => {
   const now = new Date();
   // The work ends and the break begins at the same instant, so the two never overlap.
   // A second click finds the timer already stopped and gets a 409 before any break is made.
-  const stopped = await stopTimer(req.user, entry, now);
+  const stopped = await stopTimer(entry, now, req.user);
   const { date, time } = partsInZone(now, await getOrgTimezone(req.user.organizationId));
   try {
     const onBreak = await TimeBreak.create({ userId: req.user._id, organizationId: req.user.organizationId, date, startTime: time, startedAt: now });

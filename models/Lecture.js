@@ -14,6 +14,15 @@ const lectureSchema = new mongoose.Schema(
     subject: { type: String, trim: true, default: "", maxlength: 200 },
     topicId: { type: ObjectId, ref: "CourseTopic", default: null },
     portion: { type: String, trim: true, default: "", maxlength: 1000 },
+    // Every syllabus topic taught in this lecture, with who ticked it and when. Each lecture keeps its
+    // own list, so the same topic can be taught in several lectures and batches never share one.
+    // topicId above is the first of them, for screens and records made before lectures had several.
+    coveredTopics: {
+      type: [{ _id: false, topicId: { type: ObjectId, ref: "CourseTopic", required: true }, markedBy: { type: ObjectId, ref: "User" }, markedAt: { type: Date, default: Date.now } }],
+      default: undefined,
+    },
+    // Topics taught that aren't in the course syllabus.
+    customTopics: { type: [String], default: undefined },
     description: { type: String, default: "", maxlength: 2000 },
     date: { type: String, required: true },
     startTime: { type: String, required: true },

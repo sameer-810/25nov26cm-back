@@ -17,7 +17,9 @@ const { visibleStudentIds, loadStudent, studentProgress, pendingRecoveries, reco
 const Lecture = require("../models/Lecture");
 const { progressWorkbook } = require("../utils/academy/progressExport");
 const { mcqProgress } = require("../utils/mcq/progress");
-const { assertCanEditCourse } = require("../utils/academy/courseAccess");
+const { assertCanEditCourse, batchScope } = require("../utils/academy/courseAccess");
+const { coveredIds } = require("../utils/academy/progress");
+const { currentConnection } = require("../utils/tenancy");
 
 // Lecture-wise student progress. The Student Progress permission is checked in authMiddleware;
 // which students a person sees is decided by visibleStudentIds (utils/academy/progress.js).
@@ -82,6 +84,143 @@ router.delete("/topics/:id", staffOnly, asyncHandler(async (req, res) => {
   topic.isActive = false;
   await topic.save();
   res.json({ message: "Topic removed" });
+}));
+
+// Many topics at once, from the Bulk Add Syllabus box: topics: [{ subject, title }]. A topic the course
+// already has (same module and title, ignoring case and spacing) or that repeats in the paste is skipped,
+// so importing the same syllabus twice adds nothing; new topics go after the existing ones.
+// ponytail: two imports sent at the same instant could both add a topic; a unique index on normalized
+// module+title would close that if it ever matters.
+const MAX_IMPORT = 2000;
+const tidy = (s) => String(s ?? "").trim().replace(/\s+/g, " ");
+const sameText = (s) => tidy(s).toLowerCase();
+
+router.post("/courses/:courseId/topics/bulk", staffOnly, asyncHandler(async (req, res) => {
+  const course = await loadCourse(req);
+  await assertCanEditCourse(req.user, course);
+  const rows = req.body.topics;
+  if (!Array.isArray(rows) || !rows.length || rows.length > MAX_IMPORT) throw httpError(400, `Send between 1 and ${MAX_IMPORT} topics`);
+  const { organizationId } = req.user;
+  const existing = await CourseTopic.find({ organizationId, courseId: course._id, isActive: true }).select("subject title order").lean();
+  const seen = new Set(existing.map((t) => `${sameText(t.subject)}|${sameText(t.title)}`));
+  let order = existing.reduce((max, t) => Math.max(max, t.order + 1), 0);
+  const added = [];
+  const skipped = [];
+  rows.forEach((row, i) => {
+    const subject = tidy(row?.subject);
+    const title = tidy(row?.title);
+    const key = `${subject.toLowerCase()}|${title.toLowerCase()}`;
+    const reason = !title ? "The topic is empty" : title.length > 300 ? "The topic is longer than 300 characters"
+      : subject.length > 200 ? "The module name is longer than 200 characters" : seen.has(key) ? "Already in the syllabus" : "";
+    if (reason) return skipped.push({ row: i + 1, subject, title, reason });
+    seen.add(key);
+    added.push({ organizationId, courseId: course._id, subject, title, order: order++ });
+  });
+  if (added.length) {
+    const session = await currentConnection().startSession();
+    try {
+      await session.withTransaction(() => CourseTopic.insertMany(added, { session }));
+    } finally {
+      await session.endSession();
+    }
+    await logActivity(req.user._id, organizationId, "syllabus_import", `Added ${added.length} topics to ${course.title}`);
+  }
+  res.status(added.length ? 201 : 200).json({ added: added.length, skipped });
+}));
+
+// The syllabus order: ids lists every topic of the course in its new order. Moving a module moves its topics.
+router.put("/courses/:courseId/topics/order", staffOnly, asyncHandler(async (req, res) => {
+  const course = await loadCourse(req);
+  await assertCanEditCourse(req.user, course);
+  const { ids } = req.body;
+  const filter = { organizationId: req.user.organizationId, courseId: course._id, isActive: true };
+  const count = await CourseTopic.countDocuments(filter);
+  const stale = () => httpError(400, "The syllabus changed. Reload the page and try again.");
+  if (!Array.isArray(ids) || ids.length !== count || new Set(ids.map(String)).size !== count || ids.some((id) => !isObjectId(String(id)))) throw stale();
+  if (await CourseTopic.countDocuments({ ...filter, _id: { $in: ids } }) !== count) throw stale();
+  await CourseTopic.bulkWrite(ids.map((id, order) => ({ updateOne: { filter: { ...filter, _id: id }, update: { $set: { order } } } })));
+  res.json({ message: "Order saved" });
+}));
+
+// Renames a module (every topic with that module name); renaming it to another module's name merges them.
+router.put("/courses/:courseId/modules", staffOnly, asyncHandler(async (req, res) => {
+  const course = await loadCourse(req);
+  await assertCanEditCourse(req.user, course);
+  const from = optionalText(req.body.from, "Module", 200);
+  const to = requiredText(req.body.to, "Module name", 200);
+  const done = await CourseTopic.updateMany({ organizationId: req.user.organizationId, courseId: course._id, isActive: true, subject: from }, { $set: { subject: to } });
+  if (!done.matchedCount) throw httpError(404, "Module not found");
+  res.json({ message: "Module renamed" });
+}));
+
+// Removes a module: its topics leave the syllabus, as removing them one by one would; records of them stay.
+router.delete("/courses/:courseId/modules", staffOnly, asyncHandler(async (req, res) => {
+  const course = await loadCourse(req);
+  await assertCanEditCourse(req.user, course);
+  const name = optionalText(req.query.name, "Module", 200);
+  const done = await CourseTopic.updateMany({ organizationId: req.user.organizationId, courseId: course._id, isActive: true, subject: name }, { $set: { isActive: false } });
+  if (!done.matchedCount) throw httpError(404, "Module not found");
+  await logActivity(req.user._id, req.user.organizationId, "syllabus_module_removed", `Removed module "${name || "No module"}" (${done.modifiedCount} topics) from ${course.title}`);
+  res.json({ message: "Module removed" });
+}));
+
+// ---- Batch syllabus progress ----
+// What a batch has been taught: the lectures of that batch and the topics a teacher ticked for it.
+// Each batch's record is its own, so one batch never changes another's progress.
+
+async function loadBatchFor(req) {
+  if (!isObjectId(req.params.batchId)) throw httpError(404, "Batch not found");
+  const { user } = req;
+  const base = { _id: req.params.batchId, organizationId: user.organizationId, isActive: true };
+  let batch = await Batch.findOne({ ...base, ...batchScope(user) }).select("batchName courseId syllabusDone").lean();
+  // A teacher also reaches a batch they've been given a lecture in.
+  if (!batch && user.role === "teacher" && await Lecture.exists({ organizationId: user.organizationId, batchId: base._id, teacherId: user._id, isActive: true })) {
+    batch = await Batch.findOne(base).select("batchName courseId syllabusDone").lean();
+  }
+  if (!batch) throw httpError(404, "Batch not found");
+  return batch;
+}
+
+router.get("/batches/:batchId/syllabus", staffOnly, asyncHandler(async (req, res) => {
+  const batch = await loadBatchFor(req);
+  const { organizationId } = req.user;
+  const [topics, lectures, today, markers] = await Promise.all([
+    CourseTopic.find({ organizationId, courseId: batch.courseId, isActive: true }).select("subject title order").sort({ order: 1, createdAt: 1 }).lean(),
+    Lecture.find({ organizationId, batchId: batch._id, isActive: true, status: { $ne: "cancelled" } })
+      .select("title date startTime status teacherId topicId coveredTopics customTopics").populate("teacherId", "firstName lastName").sort({ date: 1, startTime: 1 }).limit(2000).lean(),
+    getOrgToday(organizationId),
+    User.find({ _id: { $in: (batch.syllabusDone || []).map((d) => d.markedBy).filter(Boolean) } }).select("firstName lastName").lean(),
+  ]);
+  const names = new Map(markers.map((u) => [String(u._id), `${u.firstName || ""} ${u.lastName || ""}`.trim()]));
+  res.json({
+    batch: { _id: batch._id, batchName: batch.batchName, courseId: batch.courseId },
+    topics,
+    done: (batch.syllabusDone || []).map((d) => ({ topicId: d.topicId, markedAt: d.markedAt, markedBy: names.get(String(d.markedBy)) || "" })),
+    // A lecture has taught its topics once it has been held: completed, running, or its date has come.
+    lectures: lectures.map(({ coveredTopics, topicId, ...l }) => ({
+      ...l, topicIds: coveredIds({ coveredTopics, topicId }).map(String), taught: l.status !== "scheduled" || l.date <= today,
+    })),
+  });
+}));
+
+// Ticks (done: true) or unticks topics for this batch: one topic, or a whole module's.
+router.put("/batches/:batchId/syllabus", staffOnly, asyncHandler(async (req, res) => {
+  const batch = await loadBatchFor(req);
+  const { topicIds, done } = req.body;
+  if (!Array.isArray(topicIds) || !topicIds.length || topicIds.length > MAX_IMPORT || topicIds.some((id) => !isObjectId(String(id)))) throw httpError(400, "Choose topics");
+  const ids = [...new Set(topicIds.map(String))];
+  if (done) {
+    const found = await CourseTopic.countDocuments({ _id: { $in: ids }, organizationId: req.user.organizationId, courseId: batch.courseId, isActive: true });
+    if (found !== ids.length) throw httpError(400, "Choose topics from this batch's course");
+    // Each topic is added only if it isn't ticked already, so a double click adds it once.
+    await Batch.bulkWrite(ids.map((id) => ({
+      updateOne: { filter: { _id: batch._id, "syllabusDone.topicId": { $ne: id } }, update: { $push: { syllabusDone: { topicId: id, markedBy: req.user._id, markedAt: new Date() } } } },
+    })));
+  } else {
+    await Batch.updateOne({ _id: batch._id }, { $pull: { syllabusDone: { topicId: { $in: ids } } } });
+  }
+  await logActivity(req.user._id, req.user.organizationId, "batch_syllabus", `${done ? "Ticked" : "Unticked"} ${ids.length} topic(s) for ${batch.batchName}`);
+  res.json({ message: "Saved" });
 }));
 
 // ---- Progress ----

@@ -6,7 +6,7 @@ const { tenantModel } = require("../utils/tenancy");
 // have no status and read as approved, so historical totals don't change.
 const historySchema = new mongoose.Schema(
   {
-    action: { type: String, enum: ["started", "stopped", "submitted", "edited", "resubmitted", "approved", "rejected"], required: true },
+    action: { type: String, enum: ["started", "stopped", "auto_stopped", "submitted", "edited", "resubmitted", "approved", "rejected"], required: true },
     byUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     byName: { type: String, default: "" },
     note: { type: String, default: "", maxlength: 500 },
@@ -32,6 +32,8 @@ const timeEntrySchema = new mongoose.Schema(
     // running: a timer that hasn't stopped yet; it counts nowhere until it stops.
     status: { type: String, enum: ["running", "pending", "approved", "rejected"], default: "approved" },
     startedAt: { type: Date },
+    // Nobody stopped it, so it was stopped 3 hours after it started (jobs/autoClose.js).
+    autoStopped: { type: Boolean, default: false },
     reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     reviewedAt: { type: Date },
     rejectionReason: { type: String, default: "", maxlength: 500 },

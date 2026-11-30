@@ -17,6 +17,11 @@ const batchSchema = new mongoose.Schema(
       default: "upcoming",
     },
     isActive: { type: Boolean, default: true },
+    // Syllabus topics a teacher ticked as done for this batch on the Syllabus page, outside any lecture.
+    syllabusDone: {
+      type: [{ _id: false, topicId: { type: mongoose.Schema.Types.ObjectId, ref: "CourseTopic", required: true }, markedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, markedAt: { type: Date, default: Date.now } }],
+      default: undefined,
+    },
   },
   { timestamps: true }
 );

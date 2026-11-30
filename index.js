@@ -53,6 +53,7 @@ const { startAutomationJobs } = require("./jobs/automations");
 const { startMcqJobs } = require("./jobs/mcqRetention");
 const { startTicketJobs } = require("./jobs/ticketSla");
 const { startLeadJobs } = require("./jobs/leadReminders");
+const { startAutoCloseJobs } = require("./jobs/autoClose");
 
 const path = require("path");
 const fs = require("fs");
@@ -224,6 +225,7 @@ mongoose
       startMcqJobs();
       startTicketJobs();
       startLeadJobs();
+      startAutoCloseJobs();
       // Moves between databases that a restart interrupted carry on where they stopped.
       require("./utils/migration/engine").resumeMigrations().then((n) => n && console.log(`Resumed ${n} database migration(s)`)).catch((err) => console.error("[migration] resume failed:", err.message));
       // Punches left pending by a crash or a storage error are applied on the next sweep.

@@ -5,6 +5,8 @@ const Project = require("../models/Project");
 const { httpError, isObjectId } = require("./identity");
 const { teamMemberFilter } = require("./team");
 const { can } = require("./permissions");
+const { partsInZone } = require("./dates");
+const { getOrgTimezone } = require("./orgTime");
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MINUTES_PER_DAY = 1440;
@@ -91,7 +93,35 @@ async function loadApprovable(user, entryId) {
   return entry;
 }
 
+// A work timer stops itself 3 hours after it starts (jobs/autoClose.js).
+const TIMER_LIMIT_MS = 3 * 60 * 60 * 1000;
+
+// Saves a running work timer as of `now`, or as of its 3-hour limit when that came first, so a stop
+// that arrives late records the same time the job would. user: who stopped it; none when the job
+// does, which skips the overlap check so a clash can't keep a timer running for ever.
+async function stopTimer(entry, now, user = null) {
+  const limit = new Date(entry.startedAt.getTime() + TIMER_LIMIT_MS);
+  const auto = now > limit;
+  const at = auto ? limit : now;
+  const { date, time } = partsInZone(at, await getOrgTimezone(entry.organizationId));
+  const minutes = Math.max(1, Math.round((at - entry.startedAt) / 60000));
+  const overnight = date !== entry.date;
+  if (user) await assertNoOverlap(entry.userId, entry.date, entry.startTime, time, overnight, entry._id);
+  const history = auto
+    ? { action: "auto_stopped", byUserId: entry.userId, byName: "System", note: "Stopped automatically 3 hours after it started", at: new Date() }
+    : historyItem(user, "stopped");
+  // Only the request that flips it from running stops it; a double click finds nothing to stop.
+  const stopped = await TimeEntry.findOneAndUpdate(
+    { _id: entry._id, status: "running" },
+    { $set: { endTime: time, overnight, duration: minutes, status: "approved", autoStopped: auto }, $push: { history } },
+    { new: true },
+  );
+  if (!stopped) throw httpError(409, "This timer was already stopped");
+  return stopped;
+}
+
 module.exports = {
+  TIMER_LIMIT_MS, stopTimer,
   TIME_PATTERN, COUNTED, HOLDING, toMinutes, calcDuration, assertNoOverlap, historyItem, workFields,
   canApprove, approvableUserIds, loadApprovable,
 };
