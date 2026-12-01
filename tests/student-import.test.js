@@ -44,8 +44,8 @@ test("a preview saves nothing, and the import creates students, invoices and pay
   assert.equal(asha.location, "Pune");
   assert.match(asha.email, /@students\.invalid$/);
 
-  const invoices = (await api.get("/api/fees/invoices", { token: w.adminA })).body;
-  const invoice = (invoices.items || invoices).find((i) => String(i.studentId?._id || i.studentId) === asha._id);
+  const { invoices } = (await api.get(`/api/fees/invoices?studentId=${asha._id}`, { token: w.adminA })).body;
+  const [invoice] = invoices;
   assert.equal(invoice.amountMinor, 2500000);
   assert.equal(invoice.paidMinor, 1000000);
   assert.equal(invoice.dueDate, "2026-01-05");

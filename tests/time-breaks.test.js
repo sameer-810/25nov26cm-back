@@ -77,7 +77,7 @@ describe("break workflow", () => {
     assert.equal((await post(w.e1, "/timer/stop")).status, 200);
   });
 
-  test("a work timer can be stopped after running longer than a week", async () => {
+  test("a work timer left running for a week stops cleanly at the 3-hour limit", async () => {
     // Another employee: only startedAt is backdated, so this entry keeps today's date and would
     // otherwise show up in e1's report for today, checked by the next test.
     const started = await post(w.e2, "/timer/start", { taskName: "Long-running assignment" });
@@ -88,7 +88,8 @@ describe("break workflow", () => {
     const stopped = await post(w.e2, "/timer/stop");
     assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
     assert.equal(stopped.body.status, "approved");
-    assert.ok(stopped.body.duration >= 8 * 24 * 60, `long timer saved as ${stopped.body.duration}m`);
+    assert.equal(stopped.body.duration, 180, "capped at 3 hours");
+    assert.equal(stopped.body.autoStopped, true);
   });
 
   test("breaks never count as work, pending time or tasks", async () => {

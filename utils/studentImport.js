@@ -54,7 +54,7 @@ async function usernameFor(name, phone, taken) {
   throw httpError(409, "Couldn't find a free username, add one by hand");
 }
 
-// Rows arrive mapped by the browser: { name, phone, email, education, location, course, totalFees,
+// Rows arrive mapped by the browser: { userId, name, phone, email, education, location, course, totalFees,
 // received, balance, joiningDate, paymentStatus }. Each becomes a student through createMember,
 // plus a fee invoice for the total with what was received recorded as one payment, all in one
 // transaction. Payment status isn't stored: the invoice works it out from the amounts.
@@ -64,6 +64,7 @@ async function importStudents({ user, rows, dryRun = false }) {
   const { organizationId } = user;
   const today = await getOrgToday(organizationId);
   const seenPhones = new Map();
+  const seenIds = new Map();
   const usernames = new Set();
   const report = { total: rows.length, valid: 0, created: 0, invoices: 0, duplicates: [], failed: [] };
 
@@ -85,9 +86,12 @@ async function importStudents({ user, rows, dryRun = false }) {
       }
       const joined = isoDate(row.joiningDate) || today;
 
+      const userId = cell(row.userId);
+      if (userId && seenIds.has(userId)) { report.duplicates.push({ row: line, name, reason: `Same User ID as row ${seenIds.get(userId)}` }); continue; }
       const key = digits(phone);
       if (seenPhones.has(key)) { report.duplicates.push({ row: line, name, reason: `Same contact as row ${seenPhones.get(key)}` }); continue; }
       seenPhones.set(key, line);
+      if (userId) seenIds.set(userId, line);
       if (await User.exists({ organizationId, role: "student", phone })) { report.duplicates.push({ row: line, name, reason: `A student with contact ${phone} already exists` }); continue; }
 
       const username = await usernameFor(name, phone, usernames);
@@ -97,13 +101,13 @@ async function importStudents({ user, rows, dryRun = false }) {
         phone, studentWhatsapp: phone, education: cell(row.education) || NO_EDUCATION, location: row.location,
       };
       if (dryRun) {
-        await createMember(user.role, organizationId, input, { dryRun });
+        await createMember(user.role, organizationId, input, { dryRun, userId });
         report.valid += 1;
         continue;
       }
 
       await fees.inTransaction(async (session) => {
-        const { user: student } = await createMember(user.role, organizationId, input, { session });
+        const { user: student } = await createMember(user.role, organizationId, input, { session, userId });
         if (!total) return;
         const course = cell(row.course);
         const [invoice] = await FeeInvoice.create([{

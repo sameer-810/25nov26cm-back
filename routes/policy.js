@@ -7,11 +7,15 @@ const { isValidTimezone } = require("../utils/dates");
 const { assertOrgUsers } = require("../utils/refs");
 const Organization = require("../models/Organization");
 const { getOrgTimezone } = require("../utils/orgTime");
-const { PREFIX: MEMBER_CODE_PREFIX } = require("../utils/memberCodes");
+const { PREFIX: MEMBER_CODE_PREFIX, nextMemberNumber, setNextMemberNumber } = require("../utils/memberCodes");
 
 async function memberCodeSettings(organizationId) {
   const org = await Organization.findById(organizationId).select("memberCodePrefix memberCodeDigits").lean();
-  return { memberCodePrefix: org?.memberCodePrefix ?? "ID-", memberCodeDigits: org?.memberCodeDigits || 4 };
+  return {
+    memberCodePrefix: org?.memberCodePrefix ?? "ID-",
+    memberCodeDigits: org?.memberCodeDigits || 4,
+    memberCodeNext: await nextMemberNumber(organizationId),
+  };
 }
 
 const router = express.Router();
@@ -135,8 +139,13 @@ router.put("/org-settings", ...roleMiddleware("org_admin"), asyncHandler(async (
     if (!Number.isInteger(digits) || digits < 1 || digits > 8) return res.status(400).json({ message: "User ID digits must be 1 to 8" });
     codes.memberCodeDigits = digits;
   }
-  if (Object.keys(codes).length) {
-    await Organization.updateOne({ _id: orgId }, { $set: codes });
+  const startFrom = req.body.memberCodeNext;
+  if (Object.keys(codes).length || startFrom !== undefined) {
+    if (Object.keys(codes).length) await Organization.updateOne({ _id: orgId }, { $set: codes });
+    if (startFrom !== undefined) {
+      const { memberCodePrefix } = await memberCodeSettings(orgId);
+      await setNextMemberNumber(orgId, memberCodePrefix, Number(startFrom));
+    }
     if (Object.keys(update).length === 0) return res.json({ message: "Organization settings updated", ...(await memberCodeSettings(orgId)) });
   }
   if (Object.keys(update).length === 0) return res.status(400).json({ message: "Nothing to update" });

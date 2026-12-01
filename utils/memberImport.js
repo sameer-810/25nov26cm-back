@@ -17,7 +17,7 @@ const cell = (value) => String(value ?? "").trim();
 const lower = (value) => cell(value).toLowerCase();
 
 // Rows arrive mapped to member fields by the browser, as the lead import does:
-// { firstName, lastName, username, email, role, password, phone, education, studentWhatsapp,
+// { firstName, lastName, username, email, role, password, phone, education, studentWhatsapp, userId,
 //   parentWhatsapp, position, department, biometricId, status, location }.
 // Every row goes through createMember, the same checks and defaults as Add Member. dryRun
 // returns the same report without saving anything: the preview. The report never carries a password.
@@ -58,10 +58,12 @@ async function importMembers({ user, rows, dryRun = false }) {
       const location = LOCATION[lower(row.location)];
       if (location === undefined) throw httpError(400, `Location "${cell(row.location)}" must be Default, Required or Not required`);
 
-      const inFile = seen.get(username) || seen.get(email);
-      if (inFile) { report.duplicates.push({ row: line, name, reason: `Same username or email as row ${inFile}` }); continue; }
+      const userId = cell(row.userId);
+      const inFile = seen.get(username) || seen.get(email) || (userId && seen.get(`id:${userId}`));
+      if (inFile) { report.duplicates.push({ row: line, name, reason: `Same username, email or User ID as row ${inFile}` }); continue; }
       seen.set(username, line);
       seen.set(email, line);
+      if (userId) seen.set(`id:${userId}`, line);
       const [byUsername] = await findAcrossDatabases("User", { username }, "_id");
       if (byUsername) { report.duplicates.push({ row: line, name, reason: `Username "${username}" is already taken` }); continue; }
       const [byEmail] = await findAcrossDatabases("User", { email }, "_id", { collation: { locale: "en", strength: 2 } });
@@ -73,7 +75,7 @@ async function importMembers({ user, rows, dryRun = false }) {
         phone: row.phone, education: row.education, studentWhatsapp: row.studentWhatsapp, parentWhatsapp: row.parentWhatsapp,
         position: cell(row.position) || undefined, biometricId: row.biometricId,
       };
-      const { user: created } = await createMember(user.role, organizationId, input, { dryRun });
+      const { user: created } = await createMember(user.role, organizationId, input, { dryRun, userId });
       report.valid += 1;
       if (dryRun) continue;
       if (!isActive || location !== null) {

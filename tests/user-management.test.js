@@ -81,6 +81,26 @@ describe("automatic user IDs", () => {
     assert.equal(settings.memberCodePrefix, "EMP");
     assert.equal(settings.memberCodeDigits, 3);
   });
+
+  test("Start from sets the next number, skipping one already taken, and the import keeps a sheet's own User ID", async () => {
+    assert.equal((await setCodes(w.adminA, { memberCodeNext: 0 })).status, 400);
+    const saved = await setCodes(w.adminA, { memberCodeNext: 50 });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.memberCodeNext, 50);
+    assert.equal((await newUser(w.adminA, { role: "teacher" })).body.user.userId, "EMP050");
+
+    const row = (u, userId) => ({ firstName: "Imp", lastName: u, username: `imp${u}${w.tag}`, email: `imp${u}${w.tag}@example.test`, role: "Teacher", userId });
+    const rows = [row("a", "EMP051"), row("b", ""), row("c", "EMP050"), row("d", "EMP051")];
+    const preview = (await api.post("/api/users/import", { token: w.adminA, body: { rows, dryRun: true } })).body;
+    assert.deepEqual(preview.failed.map((f) => f.row), [4], "EMP050 is already used");
+    assert.deepEqual(preview.duplicates.map((d) => d.row), [5], "the same User ID twice in the sheet");
+    const done = (await api.post("/api/users/import", { token: w.adminA, body: { rows } })).body;
+    assert.equal(done.created, 2);
+    const users = (await api.get("/api/users", { token: w.adminA })).body;
+    const idOf = (u) => users.find((x) => x.username === `imp${u}${w.tag}`).userId;
+    assert.equal(idOf("a"), "EMP051");
+    assert.equal(idOf("b"), "EMP052", "a blank User ID gets the next free number, skipping EMP051");
+  });
 });
 
 describe("current education", () => {

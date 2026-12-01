@@ -126,7 +126,7 @@ function assertEducation(role, education) {
 // from server code, never the request. Returns the saved user
 // plus the generated password, which exists only for this call. `dryRun` runs every
 // check and stops before saving: the bulk import's preview.
-async function createMember(actorRole, targetOrgId, input, { session, assignedTeacher, dryRun } = {}) {
+async function createMember(actorRole, targetOrgId, input, { session, assignedTeacher, dryRun, userId: givenUserId } = {}) {
   const { emailDomain, password, roleId, role } = input;
 
   const username = text(input.username, 64).toLowerCase();
@@ -156,12 +156,15 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
   await assertEmailAvailable(email);
   const biometricId = biometricIdFrom(input.biometricId);
   await assertBiometricIdAvailable(biometricId, targetOrgId);
+  // An import may bring its own User ID (server code passes it, never the request body).
+  const ownUserId = text(givenUserId, 40);
+  if (ownUserId && await User.exists({ organizationId: targetOrgId, userId: ownUserId })) throw httpError(409, `User ID ${ownUserId} is already used`);
   if (dryRun) return { user: null, role: resolved.role };
 
   const tempPassword = password ? undefined : generateTempPassword();
 
   // Numbered last, after every check, so a refused request uses up no number.
-  const memberCode = await nextMemberCode(targetOrgId, { session });
+  const memberCode = ownUserId || await nextMemberCode(targetOrgId, { session });
   const user = new User({
     username,
     email,
