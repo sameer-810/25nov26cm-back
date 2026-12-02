@@ -145,6 +145,16 @@ Run these against production only after the backup. All are safe to re-run.
     batches with each batch's syllabus completion, average completion, topics awaiting a make-up, and lectures
     this week. Completion is completed topics ÷ (students × the course's syllabus, or the topics taught so far).
 
+16. **Attendance for Member accounts.** Nothing to migrate; no existing member gains access on deploy. The
+    Attendance switch (Create/Edit Member → Permissions → Attendance) can now be ticked for a Member account.
+    A member who has it gets the Attendance page with Check In / Check Out and their own records, and it is
+    their home page. Their check-in is Present or Late straight away (no confirmation step), the location
+    rule applies to them, and a fingerprint punch works when they have a biometric ID. The org admin sees them
+    under Attendance → Member Attendance and can mark, correct or delete their record; managers and teachers
+    cannot. Members are not marked absent automatically at the cutoff, and are not counted in the dashboard
+    or team reports. The switch also lets the member read `GET /api/dashboard/personal` and
+    `GET /api/organizations/my` (today's status and the location rule).
+
 ## 4. After deploying - smoke test (10 minutes)
 
 - [ ] Log in as superadmin, org admin, teacher/manager, student/employee.

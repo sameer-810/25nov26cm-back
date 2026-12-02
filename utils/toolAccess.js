@@ -18,7 +18,12 @@ const hasMemberFeature = (user, feature) => can(user, feature);
 const MEMBER_ALWAYS = ["/api/auth", "/api/notifications", "/api/assistant", "/api/tickets", "/api/organizations/my/branding"];
 // Areas whose permission is checked inside the route (no `paths` in utils/permissions.js),
 // opened to a member when the switch is on. The route still limits what they see.
-const MEMBER_AREAS = { "/api/users": "members", "/api/enquiries": "crm", "/api/performance": "performanceReports", "/api/batches": "batches", "/api/courses": "syllabus" };
+// Attendance also opens what its check-in card reads: today's status, and the organization's
+// location rule (changing organization settings stays admin-only in the route).
+const MEMBER_AREAS = {
+  "/api/users": "members", "/api/enquiries": "crm", "/api/performance": "performanceReports", "/api/batches": "batches", "/api/courses": "syllabus",
+  "/api/dashboard/personal": "attendance", "/api/organizations/my": "attendance",
+};
 
 function memberMayUse(user, url) {
   const path = String(url).split("?")[0];

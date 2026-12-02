@@ -11,6 +11,7 @@ const { isValidDateString, monthRange } = require("../utils/dates");
 const { isObjectId, httpError } = require("../utils/identity");
 const { teamMemberFilter } = require("../utils/team");
 const { logActivity } = require("../utils/activityLogger");
+const { can } = require("../utils/permissions");
 const {
   nowInPolicyZone, findMatchingPolicy, assertAttendanceEnabled, loadMarkContext, checkIn, checkOut,
 } = require("../utils/attendanceActions");
@@ -27,8 +28,11 @@ const APPROVE_STATUSES = ["present", "absent", "late"];
 const ALLOWED_TARGETS = {
   teacher: ["student"],
   manager: ["employee"],
-  org_admin: ["teacher", "student", "manager", "employee"],
+  org_admin: ["teacher", "student", "manager", "employee", "member"],
 };
+
+// A Member account takes part in attendance only when its admin ticked the Attendance switch.
+const takesAttendance = (person) => person.role !== "member" || can(person, "attendance");
 
 async function assertCanActOn(actor, targetUser) {
   if (!targetUser || String(targetUser.organizationId) !== String(actor.organizationId)) {
@@ -36,6 +40,9 @@ async function assertCanActOn(actor, targetUser) {
   }
   if (!ALLOWED_TARGETS[actor.role]?.includes(targetUser.role)) {
     throw httpError(403, "You cannot mark attendance for this role");
+  }
+  if (!takesAttendance(targetUser)) {
+    throw httpError(403, "Attendance is not switched on for this member");
   }
   if (actor.role === "teacher" && String(targetUser.assignedTeacher) !== String(actor._id)) {
     throw httpError(403, "You can only mark attendance for your assigned students");
@@ -271,7 +278,8 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
     }
   }
 
-  const members = await User.find(memberQuery).select("firstName lastName username role").sort({ firstName: 1 });
+  const members = (await User.find(memberQuery).select("firstName lastName username role access toolAccess revokedAccess").sort({ firstName: 1 }))
+    .filter(takesAttendance);
 
   const attendanceFilter = { organizationId, date: today, userId: { $in: members.map((m) => m._id) } };
   if (policyId && isObjectId(String(policyId))) attendanceFilter.policyId = policyId;

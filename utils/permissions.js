@@ -33,7 +33,7 @@ const MODULES = [
 const MODULE_LABEL = Object.fromEntries(MODULES.map((m) => [m.key, m.label]));
 
 const CHILDREN = [
-  { key: "attendance", module: "workforce", label: "Attendance", hint: "Daily attendance pages and check-in", feature: "attendance", defaults: EVERYONE, grant: [], paths: ["/api/attendance"] },
+  { key: "attendance", module: "workforce", label: "Attendance", hint: "Daily attendance pages and check-in", feature: "attendance", defaults: EVERYONE, grant: ["member"], paths: ["/api/attendance"] },
   { key: "leaves", module: "workforce", label: "Leave", hint: "Leave requests and balances", feature: "leaves", defaults: EVERYONE, grant: [], paths: ["/api/leaves"] },
   { key: "timeTracking", module: "workforce", label: "Own Time Tracking", hint: "Log their own working time", feature: "timeTracking", defaults: STAFF, grant: ["student", "member"], paths: ["/api/timetracking"] },
   { key: "teamTimeTracking", module: "workforce", label: "Employee Time Tracking", hint: "See everyone's time entries in the organization", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },

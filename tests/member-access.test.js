@@ -84,6 +84,46 @@ test("an existing teacher with MCQ access stays a teacher, and a student with th
   assert.equal(await status(api.get("/api/mcq/questions", { token: w.s2.token })), 403);
 });
 
+test("a member with the Attendance switch checks in and out, and the admin sees them in the daily list", async () => {
+  const m = await member(w.adminA, "att");
+  const plain = await member(w.adminA, "noatt", { mcq: true });
+  assert.equal(await status(api.get("/api/attendance/my", { token: m.token })), 403);
+  assert.equal(await status(api.post("/api/attendance/mark", { token: m.token, body: {} })), 403);
+
+  const grant = await api.put(`/api/tool-access/permissions/${m.user._id}`, { token: w.adminA, body: { permissions: { attendance: true } } });
+  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  const me = await api.get("/api/auth/me", { token: m.token });
+  assert.equal(me.body.permissions.attendance, true);
+
+  const checkIn = await api.post("/api/attendance/mark", { token: m.token, body: {} });
+  assert.equal(checkIn.status, 201, JSON.stringify(checkIn.body));
+  assert.ok(["present", "late"].includes(checkIn.body.status), checkIn.body.status);
+  const today = await api.get("/api/dashboard/personal", { token: m.token });
+  assert.equal(today.status, 200);
+  assert.equal(today.body.hasActiveSession, true);
+  assert.equal(await status(api.post("/api/attendance/checkout", { token: m.token, body: {} })), 200);
+  assert.equal((await api.get("/api/dashboard/personal", { token: m.token })).body.hasActiveSession, false);
+  assert.equal((await api.get("/api/attendance/my", { token: m.token })).body.length, 1);
+  assert.equal(await status(api.get("/api/organizations/my", { token: m.token })), 200);
+
+  // Attendance opens nothing else, and changes no organization setting.
+  for (const route of ["/api/leaves/my", "/api/users", "/api/documents", "/api/dashboard/org", "/api/policy"]) {
+    assert.equal(await status(api.get(route, { token: m.token })), 403, route);
+  }
+  assert.equal(await status(api.put("/api/organizations/my/location", { token: m.token, body: { allowedRadius: 5 } })), 403);
+
+  const list = await api.get("/api/attendance/daily-list?roleFilter=member", { token: w.adminA });
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  const ids = list.body.members.map((p) => String(p._id));
+  assert.ok(ids.includes(String(m.user._id)), "the member with Attendance is listed");
+  assert.ok(!ids.includes(String(plain.user._id)), "a member without Attendance is not listed");
+
+  // Only the admin marks a member, and only one who has Attendance.
+  assert.equal(await status(api.post("/api/attendance/mark-for-user", { token: w.teacher1.token, body: { userId: m.user._id, status: "present" } })), 403);
+  assert.equal(await status(api.post("/api/attendance/mark-for-user", { token: w.adminA, body: { userId: plain.user._id, status: "present" } })), 403);
+  assert.equal(await status(api.post("/api/attendance/mark-for-user", { token: w.adminA, body: { userId: m.user._id, status: "absent" } })), 200);
+});
+
 test("an admin of another organization can't change this organization's members", async () => {
   const m = await member(w.adminA, "cross", { mcq: true });
   const res = await api.put("/api/tool-access", { token: w.adminB, body: { updates: [{ userId: m.user._id, timeTracking: true }] } });
