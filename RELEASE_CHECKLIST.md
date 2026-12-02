@@ -148,10 +148,12 @@ Run these against production only after the backup. All are safe to re-run.
 16. **Attendance for Member accounts.** Nothing to migrate; no existing member gains access on deploy. The
     Attendance switch (Create/Edit Member → Permissions → Attendance) can now be ticked for a Member account.
     A member who has it gets the Attendance page with Check In / Check Out and their own records, and it is
-    their home page. Their check-in is Present or Late straight away (no confirmation step), the location
-    rule applies to them, and a fingerprint punch works when they have a biometric ID. The org admin sees them
-    under Attendance → Member Attendance and can mark, correct or delete their record; managers and teachers
-    cannot. Members are not marked absent automatically at the cutoff, and are not counted in the dashboard
+    their home page. Their check-in is Pending until an org admin approves it: every admin gets an
+    "Attendance needs approval" notification, and Attendance → Member Attendance lists the member with their
+    check-in and check-out times and Confirm / Decline. The location rule applies to them, and a fingerprint
+    punch works when they have a biometric ID. The admin can also mark, correct or delete their record;
+    managers and teachers cannot. The policy's auto-approval time does not apply to Member accounts: their
+    request stays Pending until an admin decides it. Members are not marked absent automatically at the cutoff, and are not counted in the dashboard
     or team reports. The switch also lets the member read `GET /api/dashboard/personal` and
     `GET /api/organizations/my` (today's status and the location rule).
 

@@ -93,12 +93,17 @@ async function runAutoApprove() {
       const approvalTime = policy.autoApprovalTime;
       if (!approvalTime || currentTime < approvalTime) continue;
 
-      const pending = await Attendance.find({
+      const waiting = await Attendance.find({
         organizationId: policy.organizationId,
         policyId: policy._id,
         date: today,
         status: "pending",
       }).select("_id userId organizationId");
+      if (waiting.length === 0) continue;
+
+      // A Member account's request is never approved by the clock: only the org admin decides it.
+      const memberIds = new Set((await User.find({ _id: { $in: waiting.map((r) => r.userId) }, role: "member" }).distinct("_id")).map(String));
+      const pending = waiting.filter((r) => !memberIds.has(String(r.userId)));
       if (pending.length === 0) continue;
 
       // Only records still pending are changed, so a concurrent manual decision wins.

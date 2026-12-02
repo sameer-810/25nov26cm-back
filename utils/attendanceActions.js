@@ -5,7 +5,8 @@ const Attendance = require("../models/Attendance");
 const AttendancePolicy = require("../models/AttendancePolicy");
 const Organization = require("../models/Organization");
 const { createAttendanceNotification } = require("../routes/whatsapp");
-const { createNotification } = require("./notifier");
+const User = require("../models/User");
+const { createNotification, notifyMultiple } = require("./notifier");
 const { partsInZone } = require("./dates");
 const { isObjectId, httpError } = require("./identity");
 
@@ -36,8 +37,9 @@ function assertAttendanceEnabled(policies) {
   }
 }
 
+// An employee's check-in waits for their manager; a Member account's waits for the org admin.
 function initialStatus(role, org, policy, currentTime) {
-  if (role === "employee") return "pending";
+  if (role === "employee" || role === "member") return "pending";
   if (role === "student" && org?.isManualAttendanceApproval) return "pending";
   if (policy && currentTime > policy.lateThreshold) return "late";
   return "present";
@@ -105,6 +107,12 @@ async function checkIn({ user, policies, org, policyId, at = new Date(), source,
       createAttendanceNotification(userId.toString(), orgId?.toString() || "", status, today, currentTime);
     }
     createNotification(userId, orgId, "attendance", "Checked In", `You checked in at ${currentTime}`);
+    // Only the org admin approves a Member account, so the request goes to every admin.
+    if (role === "member" && status === "pending") {
+      const admins = await User.find({ organizationId: orgId, role: "org_admin", isActive: true }).distinct("_id");
+      const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.username || "A member";
+      if (admins.length) await notifyMultiple(admins, orgId, "attendance", "Attendance needs approval", `${name} checked in at ${currentTime}`, record._id);
+    }
   }
   return { record, created: true };
 }

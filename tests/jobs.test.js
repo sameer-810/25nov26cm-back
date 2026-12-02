@@ -109,9 +109,17 @@ describe("automation jobs", () => {
     assert.equal(mark.status, 201, JSON.stringify(mark.body));
     assert.equal(mark.body.status, "pending");
 
+    // A Member account's request is left for the admin.
+    const m = await createUser(api, w.adminB, { username: `jm${w.tag}`, firstName: "Mem", lastName: "Job", role: "member" }, { tools: false });
+    const grant = await api.put(`/api/tool-access/permissions/${m.user._id}`, { token: w.adminB, body: { permissions: { attendance: true } } });
+    assert.equal(grant.status, 200, JSON.stringify(grant.body));
+    const memberMark = await api.post("/api/attendance/mark", { token: m.token, body: {} });
+    assert.equal(memberMark.body.status, "pending", JSON.stringify(memberMark.body));
+
     await jobs.runAutoApprove();
     const record = await Attendance.findById(mark.body._id);
     assert.equal(record.status, "present");
+    assert.equal((await Attendance.findById(memberMark.body._id)).status, "pending", "only the admin approves a member");
     const first = await AttendanceHistory.countDocuments({ attendanceId: record._id });
     assert.equal(first, 1);
 

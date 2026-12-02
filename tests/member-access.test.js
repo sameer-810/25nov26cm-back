@@ -97,7 +97,9 @@ test("a member with the Attendance switch checks in and out, and the admin sees 
 
   const checkIn = await api.post("/api/attendance/mark", { token: m.token, body: {} });
   assert.equal(checkIn.status, 201, JSON.stringify(checkIn.body));
-  assert.ok(["present", "late"].includes(checkIn.body.status), checkIn.body.status);
+  assert.equal(checkIn.body.status, "pending", "a member's check-in waits for the admin");
+  const asked = (await api.get("/api/notifications", { token: w.adminA })).body;
+  assert.ok((asked.notifications || asked).some((n) => n.title === "Attendance needs approval" && String(n.relatedId) === String(checkIn.body._id)), "the admin is told");
   const today = await api.get("/api/dashboard/personal", { token: m.token });
   assert.equal(today.status, 200);
   assert.equal(today.body.hasActiveSession, true);
@@ -117,6 +119,14 @@ test("a member with the Attendance switch checks in and out, and the admin sees 
   const ids = list.body.members.map((p) => String(p._id));
   assert.ok(ids.includes(String(m.user._id)), "the member with Attendance is listed");
   assert.ok(!ids.includes(String(plain.user._id)), "a member without Attendance is not listed");
+
+  // The admin sees the request with both times, and only the admin approves it.
+  const row = list.body.members.find((p) => String(p._id) === String(m.user._id));
+  assert.equal(row.status, "pending");
+  assert.ok(row.checkInTime && row.checkOutTime, "check-in and check-out times are shown");
+  assert.equal(await status(api.put(`/api/attendance/${row.attendanceId}/approve`, { token: w.teacher1.token, body: { status: "present" } })), 403);
+  assert.equal(await status(api.put(`/api/attendance/${row.attendanceId}/approve`, { token: w.adminA, body: { status: "present" } })), 200);
+  assert.equal((await api.get("/api/attendance/my", { token: m.token })).body[0].status, "present");
 
   // Only the admin marks a member, and only one who has Attendance.
   assert.equal(await status(api.post("/api/attendance/mark-for-user", { token: w.teacher1.token, body: { userId: m.user._id, status: "present" } })), 403);
