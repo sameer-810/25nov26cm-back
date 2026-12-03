@@ -22,7 +22,9 @@ const RESERVED_NAMES = new Set([
 
 const isReservedRoleName = (name) => RESERVED_NAMES.has(normalizeRoleName(name));
 const isSystemRole = (name) => SYSTEM_ROLES.includes(name);
+// Query filter for people holding any of these roles, as their main role or one of their extra roles.
+const holdsRole = (roles) => ({ $or: [{ role: { $in: roles } }, { extraRoles: { $in: roles } }] });
 const manageableRoles = (actorRole) => MANAGEABLE_ROLES[actorRole] || [];
 const canManageRole = (actorRole, targetRole) => manageableRoles(actorRole).includes(targetRole);
 
-module.exports = { SYSTEM_ROLES, isReservedRoleName, isSystemRole, manageableRoles, canManageRole };
+module.exports = { SYSTEM_ROLES, holdsRole, isReservedRoleName, isSystemRole, manageableRoles, canManageRole };

@@ -4,7 +4,7 @@ const Organization = require("../models/Organization");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { httpError, isObjectId } = require("../utils/identity");
-const { isSystemRole } = require("../utils/roles");
+const { isSystemRole, holdsRole } = require("../utils/roles");
 const { ALL_TOOLS } = require("../utils/toolAccess");
 const { KEYS, defaultAccess, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable } = require("../utils/permissions");
 const { logActivity } = require("../utils/activityLogger");
@@ -77,7 +77,7 @@ router.put("/", asyncHandler(async (req, res) => {
       else {
         if (person.role !== "employee") throw httpError(400, "Only an employee of this organization can report to a manager");
         if (!isObjectId(String(item.managerId))) throw httpError(400, "Invalid manager");
-        if (!(await User.exists({ _id: String(item.managerId), organizationId, role: "manager", isActive: true }))) throw httpError(400, "The manager must be an active manager in this organization");
+        if (!(await User.exists({ _id: String(item.managerId), organizationId, ...holdsRole(["manager"]), isActive: true }))) throw httpError(400, "The manager must be an active manager in this organization");
         set.managerId = String(item.managerId);
       }
     }

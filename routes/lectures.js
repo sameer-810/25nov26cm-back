@@ -6,6 +6,8 @@ const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { assertOrgUsers } = require("../utils/refs");
+const { holdsRole } = require("../utils/roles");
+const { cleanRecipients, recipientChoices, shareContent, revokeContent, listShares } = require("../utils/sharing");
 const { isValidDateString } = require("../utils/dates");
 const { notifyMultiple } = require("../utils/notifier");
 const { requireAcademy, allowRoles, optionalText, requiredText, oneOf, dateOrEmpty } = require("../utils/academy/access");
@@ -67,8 +69,30 @@ function schedule(lecture, body) {
 
 // Offered to admins and managers when choosing who teaches.
 router.get("/teachers", allowRoles("org_admin", "manager"), asyncHandler(async (req, res) => {
-  res.json(await User.find({ organizationId: req.user.organizationId, role: { $in: ["teacher", "org_admin"] }, isActive: true })
+  res.json(await User.find({ organizationId: req.user.organizationId, ...holdsRole(["teacher", "org_admin"]), isActive: true })
     .select("firstName lastName role").sort({ firstName: 1 }).limit(500).lean());
+}));
+
+// ---- Sharing a lecture with colleagues (view only). Recipients open it under /api/shared. ----
+router.get("/share-recipients", staffOnly, asyncHandler(async (req, res) => {
+  res.json(await recipientChoices(req.user));
+}));
+
+router.get("/:id/shares", staffOnly, asyncHandler(async (req, res) => {
+  const lecture = await loadLecture(req);
+  res.json(await listShares("lecture", lecture._id));
+}));
+
+router.post("/:id/shares", staffOnly, asyncHandler(async (req, res) => {
+  const lecture = await loadLecture(req);
+  const recipients = await cleanRecipients(req.user, req.body.recipientIds);
+  res.status(201).json(await shareContent(req, { kind: "lecture", item: lecture, title: lecture.title, recipients, permission: "view" }));
+}));
+
+router.delete("/:id/shares/:recipientId", staffOnly, asyncHandler(async (req, res) => {
+  const lecture = await loadLecture(req);
+  await revokeContent(req, { kind: "lecture", item: lecture, title: lecture.title, recipientId: req.params.recipientId });
+  res.json(await listShares("lecture", lecture._id));
 }));
 
 router.get("/", asyncHandler(async (req, res) => {

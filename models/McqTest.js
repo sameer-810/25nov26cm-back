@@ -27,6 +27,8 @@ const mcqTestSchema = new mongoose.Schema(
     resultsPublished: { type: Boolean, default: false },
     shareToken: { type: String, unique: true, sparse: true },
     isDeleted: { type: Boolean, default: false },
+    // Bumped on every change; collaborators send it back so stale saves are refused (utils/mcq/revisions.js).
+    version: { type: Number, default: 0 },
     questions: { type: [testQuestionSchema], default: [] },
   },
   { timestamps: true }

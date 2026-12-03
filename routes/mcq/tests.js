@@ -12,9 +12,12 @@ const { createNotification } = require("../../utils/notifier");
 const { deleteAttemptScreenshots } = require("../../utils/mcq/mediaStorage");
 const { effectiveStatus } = require("../../utils/mcq/testRules");
 const {
-  httpError, isAdmin, requireStaff, requireAdmin, parsePaging, sameId, isObjectId, fullName,
-  findOrgTest, assertTestAccess, TAKER_ROLES, STAFF_ROLES, MINIMUM_QUESTIONS_TO_ACTIVATE,
+  httpError, isAdmin, requireStaff, parsePaging, sameId, isObjectId, fullName,
+  findOrgTest, assertTestAccess, TAKER_ROLES, MINIMUM_QUESTIONS_TO_ACTIVATE,
+  testRole, assertTestEdit, mayUseMcq,
 } = require("../../utils/mcq/scope");
+const { assertVersion, recordRevision, revisionsOf, changedFields } = require("../../utils/mcq/revisions");
+const { cleanRecipients, cleanPermission, recipientChoices, afterShare, nameOf } = require("../../utils/sharing");
 
 const router = express.Router();
 
@@ -104,6 +107,13 @@ async function loadTest(req) {
   return test;
 }
 
+// Changing a test: its owner, an admin, or someone it was shared with for editing.
+async function loadEditableTest(req) {
+  const test = await findOrgTest(req.params.id, req.user.organizationId);
+  await assertTestEdit(test, req.user);
+  return test;
+}
+
 router.post("/", asyncHandler(async (req, res) => {
   const data = validateTest(req.body);
   assertPublishWindow({ publishRule: data.publishRule || "INSTANT", startDate: data.startDate, endDate: data.endDate });
@@ -163,8 +173,14 @@ router.get("/", asyncHandler(async (req, res) => {
   });
 }));
 
+// Colleagues a test or question can be shared with: they must be able to open MCQ.
+router.get("/share-recipients", asyncHandler(async (req, res) => {
+  res.json(await recipientChoices(req.user, { mayReceive: mayUseMcq }));
+}));
+
 router.get("/:id", asyncHandler(async (req, res) => {
   const test = await loadTest(req);
+  const myAccess = await testRole(test, req.user);
   const [questions, creator] = await Promise.all([
     McqQuestion.find({ _id: { $in: test.questions.map((q) => q.questionId) }, isDeleted: false }),
     User.findById(test.createdBy).select("firstName lastName username"),
@@ -174,11 +190,12 @@ router.get("/:id", asyncHandler(async (req, res) => {
     .sort((a, b) => a.orderIndex - b.orderIndex)
     .map((tq) => (map.has(String(tq.questionId)) ? { questionId: tq.questionId, orderIndex: tq.orderIndex, question: map.get(String(tq.questionId)) } : null))
     .filter(Boolean);
-  res.json({ ...withEffectiveStatus(test.toObject(), test), questions: ordered, creatorName: fullName(creator) });
+  res.json({ ...withEffectiveStatus(test.toObject(), test), questions: ordered, creatorName: fullName(creator), myAccess });
 }));
 
 router.patch("/:id", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
+  assertVersion(test, req.body);
   const data = validateTest(req.body, true);
   assertPublishWindow({
     publishRule: data.publishRule ?? test.publishRule,
@@ -188,15 +205,17 @@ router.patch("/:id", asyncHandler(async (req, res) => {
   if (data.status === "ACTIVE" && test.status !== "ACTIVE" && test.questions.length < MINIMUM_QUESTIONS_TO_ACTIVATE) {
     throw httpError(400, `Test must have at least ${MINIMUM_QUESTIONS_TO_ACTIVATE} questions to activate`);
   }
+  const fields = changedFields(test.toObject(), data);
   Object.assign(test, data);
   await test.save();
+  if (fields.length) await recordRevision(test, "test", req.user, "Settings changed", { fields });
   res.json(withEffectiveStatus(test.toObject(), test));
 }));
 
 // MANUAL publish rule (or an early release for SCHEDULED): lets takers see
 // their results and tells everyone who has already submitted.
 router.post("/:id/publish-results", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
   if (test.publishRule === "INSTANT") throw httpError(400, "Results of this test are published instantly");
   const publish = req.body.published === undefined ? true : Boolean(req.body.published);
   const wasPublished = test.resultsPublished;
@@ -234,7 +253,8 @@ router.delete("/:id", asyncHandler(async (req, res) => {
 }));
 
 router.post("/:id/questions", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
+  assertVersion(test, req.body);
   const valid = await orgQuestionIds(req.user.organizationId, idList(req.body.questionIds, "questions"));
   const existing = new Set(test.questions.map((q) => String(q.questionId)));
   let next = test.questions.length;
@@ -242,15 +262,19 @@ router.post("/:id/questions", asyncHandler(async (req, res) => {
     if (existing.has(questionId)) continue;
     test.questions.push({ questionId, orderIndex: next++ });
   }
+  const added = test.questions.length - existing.size;
   await test.save();
+  if (added) await recordRevision(test, "test", req.user, `Added ${added} question${added === 1 ? "" : "s"}`, { fields: ["questions"] });
   res.status(201).json(test.questions);
 }));
 
 router.delete("/:id/questions/:questionId", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
   if (test.status !== "DRAFT") throw httpError(400, "Can only modify DRAFT tests");
+  const count = test.questions.length;
   test.questions = test.questions.filter((q) => String(q.questionId) !== String(req.params.questionId));
   await test.save();
+  if (test.questions.length !== count) await recordRevision(test, "test", req.user, "Removed a question", { fields: ["questions"] });
   res.json({ success: true });
 }));
 
@@ -261,7 +285,7 @@ async function orgTakers(req, ids) {
 }
 
 router.post("/:id/assign", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
   const ids = idList(req.body.studentIds, "students");
   const allowHomeTest = Boolean(req.body.allowHomeTest);
 
@@ -306,7 +330,7 @@ async function ownStudentsFilter(req) {
 }
 
 router.patch("/:id/home-access", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
   if (req.body.allowHomeTest === undefined) throw httpError(400, "allowHomeTest is required");
   const allowHomeTest = Boolean(req.body.allowHomeTest);
   const own = await ownStudentsFilter(req);
@@ -322,7 +346,7 @@ router.patch("/:id/home-access", asyncHandler(async (req, res) => {
 }));
 
 router.post("/:id/unassign", asyncHandler(async (req, res) => {
-  const test = await loadTest(req);
+  const test = await loadEditableTest(req);
   const ids = idList(req.body.studentIds, "students");
   const own = await ownStudentsFilter(req);
   const results = [];
@@ -367,48 +391,73 @@ router.get("/:id/attempts", asyncHandler(async (req, res) => {
   })));
 }));
 
-async function shareTarget(req) {
-  const { teacherId } = req.body;
-  if (!isObjectId(String(teacherId))) throw httpError(400, "Teacher ID required");
-  const teacher = await User.findOne({ _id: teacherId, organizationId: req.user.organizationId, role: { $in: STAFF_ROLES }, isActive: true });
-  if (!teacher || isAdmin(teacher)) throw httpError(400, "Target user is not a teacher");
-  return teacher;
+// ---- Sharing a test with colleagues (internal collaboration) ----
+// The owner or an admin shares; "edit" lets the colleague work on it like the owner, "view" lets
+// them read it and follow results. Students never appear here: they get tests by assignment.
+async function loadOwnedTest(req) {
+  const test = await findOrgTest(req.params.id, req.user.organizationId);
+  if (!["owner", "admin"].includes(await testRole(test, req.user))) throw httpError(403, "Only the test's owner or an admin can share it");
+  return test;
 }
 
-router.post("/:id/share", requireAdmin, asyncHandler(async (req, res) => {
-  const test = await findOrgTest(req.params.id, req.user.organizationId);
-  const teacher = await shareTarget(req);
-  if (sameId(test.createdBy, teacher._id)) throw httpError(400, "Cannot share a test with its creator");
+const testShares = async (testId) => {
+  const shares = await McqTestShare.find({ testId })
+    .populate("teacherId", "firstName lastName email role")
+    .populate("sharedBy", "firstName lastName").sort({ createdAt: 1 });
+  return shares.map((s) => ({
+    _id: s._id,
+    teacherId: s.teacherId?._id || s.teacherId,
+    teacherName: fullName(s.teacherId),
+    teacherEmail: s.teacherId?.email || "",
+    teacherRole: s.teacherId?.role || "",
+    // The same names lecture and question shares use (utils/sharing.js listShares).
+    recipientId: s.teacherId?._id || s.teacherId,
+    recipientName: fullName(s.teacherId),
+    recipientRole: s.teacherId?.role || "",
+    permission: s.permission || "edit",
+    sharedByName: fullName(s.sharedBy),
+    sharedAt: s.sharedAt,
+  }));
+};
 
-  const existing = await McqTestShare.findOne({ testId: test._id, teacherId: teacher._id });
-  if (existing) return res.json(existing);
-
-  const share = await McqTestShare.create({ organizationId: req.user.organizationId, testId: test._id, teacherId: teacher._id, sharedBy: req.user._id });
-  await logActivity(req.user._id, req.user.organizationId, "mcq_test_shared", `Shared MCQ test "${test.title}" with ${fullName(teacher)}`, req.ip);
-  res.json(share);
+// Body: { recipientIds: [...], permission } (or the older { teacherId }).
+router.post("/:id/share", asyncHandler(async (req, res) => {
+  const test = await loadOwnedTest(req);
+  const ids = req.body.recipientIds ?? (req.body.teacherId ? [req.body.teacherId] : []);
+  const permission = cleanPermission(req.body.permission ?? "edit");
+  const people = await cleanRecipients(req.user, ids, { mayReceive: mayUseMcq });
+  if (people.some((p) => sameId(p._id, test.createdBy))) throw httpError(400, "Cannot share a test with its creator");
+  const fresh = [];
+  for (const person of people) {
+    const result = await McqTestShare.updateOne(
+      { testId: test._id, teacherId: person._id },
+      { $set: { permission, sharedBy: req.user._id }, $setOnInsert: { organizationId: req.user.organizationId, sharedAt: new Date() } },
+      { upsert: true },
+    );
+    if (result.upsertedCount) fresh.push(person);
+  }
+  await afterShare(req, { kind: "mcq_test", title: test.title, people, fresh, permission, itemId: test._id });
+  res.json(await testShares(test._id));
 }));
 
-router.post("/:id/unshare", requireAdmin, asyncHandler(async (req, res) => {
-  const test = await findOrgTest(req.params.id, req.user.organizationId);
-  if (!isObjectId(String(req.body.teacherId))) throw httpError(400, "Teacher ID required");
-  await McqTestShare.deleteOne({ testId: test._id, teacherId: req.body.teacherId });
-  await logActivity(req.user._id, req.user.organizationId, "mcq_test_unshared", `Removed sharing of MCQ test "${test.title}"`, req.ip);
+router.post("/:id/unshare", asyncHandler(async (req, res) => {
+  const test = await loadOwnedTest(req);
+  const teacherId = req.body.teacherId ?? req.body.recipientId;
+  if (!isObjectId(String(teacherId))) throw httpError(400, "Teacher ID required");
+  const removed = await McqTestShare.findOneAndDelete({ testId: test._id, teacherId: String(teacherId) }).populate("teacherId", "firstName lastName");
+  if (removed) await logActivity(req.user._id, req.user.organizationId, "mcq_test_unshared", `Stopped sharing MCQ test "${test.title}" with ${nameOf(removed.teacherId)}`, req.ip);
   res.json({ success: true });
 }));
 
 router.get("/:id/shares", asyncHandler(async (req, res) => {
   const test = await loadTest(req);
-  const shares = await McqTestShare.find({ testId: test._id })
-    .populate("teacherId", "firstName lastName email")
-    .populate("sharedBy", "firstName lastName");
-  res.json(shares.map((s) => ({
-    _id: s._id,
-    teacherId: s.teacherId?._id || s.teacherId,
-    teacherName: fullName(s.teacherId),
-    teacherEmail: s.teacherId?.email || "",
-    sharedByName: fullName(s.sharedBy),
-    sharedAt: s.sharedAt,
-  })));
+  res.json(await testShares(test._id));
+}));
+
+// Version history: who changed the test and what.
+router.get("/:id/history", asyncHandler(async (req, res) => {
+  const test = await loadTest(req);
+  res.json(await revisionsOf("test", test._id));
 }));
 
 module.exports = router;

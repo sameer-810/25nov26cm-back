@@ -11,6 +11,7 @@ const { isObjectId, httpError } = require("../utils/identity");
 const { logActivity } = require("../utils/activityLogger");
 const { getOrgToday } = require("../utils/orgTime");
 const { policyFor, typeBalance, daysInYear, balanceFor, yearLeavesFilter } = require("../utils/leaveBalance");
+const { teamStatus } = require("../utils/teamStatus");
 
 const router = express.Router();
 
@@ -209,9 +210,25 @@ router.get("/approved", asyncHandler(async (req, res) => {
   const org = await Organization.findById(organizationId).select("approvedLeaveVisible").lean();
   const visible = !!org?.approvedLeaveVisible;
   const everyone = visible || role === "org_admin";
-  const leaves = await Leave.find({ organizationId, status: "approved", startDate: { $lte: to }, endDate: { $gte: from }, ...(everyone ? {} : { userId }) })
+  // Optional filters: one department, or one person (only among the people this viewer may see).
+  let people = everyone ? null : [userId];
+  if (req.query.departmentId) {
+    if (!isObjectId(String(req.query.departmentId))) throw httpError(400, "Invalid department");
+    const inDepartment = await User.find({ organizationId, departmentId: String(req.query.departmentId) }).distinct("_id");
+    people = people ? people.filter((id) => inDepartment.some((d) => String(d) === String(id))) : inDepartment;
+  }
+  if (req.query.userId) {
+    if (!isObjectId(String(req.query.userId))) throw httpError(400, "Invalid person");
+    people = (people || [req.query.userId]).filter((id) => String(id) === String(req.query.userId));
+  }
+  const leaves = await Leave.find({ organizationId, status: "approved", startDate: { $lte: to }, endDate: { $gte: from }, ...(people ? { userId: { $in: people } } : {}) })
     .select(SHARED_FIELDS).populate("userId", PERSON).sort({ startDate: 1 }).limit(1000).lean();
   res.json({ visible, everyone, from, to, leaves });
+}));
+
+// Present, absent, on approved leave or on holiday, for one date. Filters: date, departmentId, userId.
+router.get("/team-status", asyncHandler(async (req, res) => {
+  res.json(await teamStatus(req.user, req.query));
 }));
 
 // One person's allowance, taken, pending and remaining days for a year, by leave type.

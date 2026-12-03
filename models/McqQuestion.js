@@ -17,6 +17,8 @@ const mcqQuestionSchema = new mongoose.Schema(
     marks: { type: Number, default: 1, min: 0 },
     negativeMarks: { type: Number, default: 0, min: 0 },
     isDeleted: { type: Boolean, default: false },
+    // Bumped on every change; collaborators send it back so stale saves are refused (utils/mcq/revisions.js).
+    version: { type: Number, default: 0 },
   },
   { timestamps: true }
 );

@@ -176,6 +176,7 @@ app.use("/api/fees", feeRoutes);
 app.use("/api/lectures", lectureRoutes);
 app.use("/api/progress", require("./routes/progress"));
 app.use("/api/members", require("./routes/members"));
+app.use("/api/shared", require("./routes/shared"));
 app.use("/api/performance", require("./routes/performance"));
 
 app.get("/api/health", (req, res) => {

@@ -16,13 +16,18 @@ const { visibleStudentIds, studentProgress } = require("./academy/progress");
 const { mcqProgress } = require("./mcq/progress");
 const { getOrgToday } = require("./orgTime");
 
-const PROFILE_FIELDS = "firstName lastName username email phone role userId photoUrl isActive createdAt organizationId managerId assignedTeacher";
+const Leave = require("../models/Leave");
+const { PROFILE_FIELDS: DETAIL_FIELDS } = require("./profileFields");
+
+const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles userId photoUrl isActive createdAt organizationId managerId assignedTeacher "
+  + `departmentId position education location studentWhatsapp parentWhatsapp biometricId ${Object.keys(DETAIL_FIELDS).join(" ")}`;
 
 // Who may open whose profile: admins anyone in their organization, managers their team,
 // teachers their students, and everyone themselves (utils/team.js, utils/academy/progress.js).
 async function loadMember(viewer, memberId) {
   if (!isObjectId(String(memberId))) throw httpError(404, "Member not found");
-  const member = await User.findOne({ _id: String(memberId), organizationId: viewer.organizationId }).select(PROFILE_FIELDS).populate("organizationId", "name type").lean();
+  const member = await User.findOne({ _id: String(memberId), organizationId: viewer.organizationId }).select(PROFILE_FIELDS).populate("organizationId", "name type")
+    .populate("departmentId", "departmentName").populate("managerId", "firstName lastName").lean();
   if (!member) throw httpError(404, "Member not found");
   if (String(member._id) === String(viewer._id) || viewer.role === "org_admin") return member;
   if (viewer.role === "manager" && await User.exists({ _id: member._id, ...teamMemberFilter(viewer, { includeInactive: true }) })) return member;
@@ -156,6 +161,7 @@ async function memberProfile(viewer, memberId, { from = "", to = "" } = {}) {
     sections.sessions = await sessionSection(member, from, to);
   }
   if (on("attendance")) sections.attendance = await attendanceSection(member, from, to);
+  if (on("leaves") && (admin || self || viewer.role === "manager" || viewer.role === "teacher")) sections.leave = await leaveSection(member, from, to);
   if (on("crm") && staffMember && (admin || viewer.role === "manager" || (self && hasToolAccess(viewer, "crm")))) sections.leads = await leadSection(member, from, to);
   if (on("tickets") && (admin || viewer.role === "manager" || (self && hasToolAccess(viewer, "tickets")))) sections.tickets = await ticketSection(member, from, to);
   if (member.role === "student" && org?.type === "academy") {
@@ -168,4 +174,12 @@ async function memberProfile(viewer, memberId, { from = "", to = "" } = {}) {
   return { member, period: { from, to }, sections };
 }
 
-module.exports = { memberProfile, loadMember, timeSection, sessionSection, attendanceSection, leadSection, ticketSection };
+// Leave requests overlapping the period (the latest 50 without one), with their status.
+async function leaveSection(member, from, to) {
+  const filter = { userId: member._id, ...(to ? { startDate: { $lte: to } } : {}), ...(from ? { endDate: { $gte: from } } : {}) };
+  const leaves = await Leave.find(filter).select("leaveType startDate endDate isHalfDay days status").sort({ startDate: -1 }).limit(50).lean();
+  const approvedDays = leaves.filter((l) => l.status === "approved").reduce((t, l) => t + (l.days || 0), 0);
+  return { approvedDays, pending: leaves.filter((l) => l.status === "pending").length, leaves };
+}
+
+module.exports = { memberProfile, leaveSection, loadMember, timeSection, sessionSection, attendanceSection, leadSection, ticketSection };

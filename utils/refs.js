@@ -1,5 +1,6 @@
 const User = require("../models/User");
 const { isObjectId, httpError } = require("./identity");
+const { holdsRole } = require("./roles");
 
 // Verifies that every referenced id exists inside the caller's organization
 // before anything is written. Accepts a single id or an array; returns the
@@ -18,8 +19,7 @@ async function assertInOrganization(Model, ids, organizationId, label, extraFilt
 // Same check for users, optionally restricted to certain roles and to active
 // accounts.
 function assertOrgUsers(ids, organizationId, label, { roles, activeOnly = true } = {}) {
-  const filter = {};
-  if (roles) filter.role = { $in: roles };
+  const filter = roles ? holdsRole(roles) : {};
   if (activeOnly) filter.isActive = true;
   return assertInOrganization(User, ids, organizationId, label, filter);
 }

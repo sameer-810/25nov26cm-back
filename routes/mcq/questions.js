@@ -2,7 +2,10 @@ const express = require("express");
 const McqQuestion = require("../../models/McqQuestion");
 const { asyncHandler } = require("../../middleware/errorHandler");
 const { logActivity } = require("../../utils/activityLogger");
-const { httpError, isAdmin, requireStaff, parsePaging, sameId, isObjectId, escapeRegex } = require("../../utils/mcq/scope");
+const ContentShare = require("../../models/ContentShare");
+const { httpError, isAdmin, requireStaff, parsePaging, sameId, isObjectId, escapeRegex, mayUseMcq } = require("../../utils/mcq/scope");
+const { assertVersion, recordRevision, revisionsOf, changedFields } = require("../../utils/mcq/revisions");
+const { cleanRecipients, cleanPermission, shareContent, revokeContent, listShares, shareFor } = require("../../utils/sharing");
 
 const router = express.Router();
 
@@ -34,27 +37,33 @@ function validateQuestion(body, { exactlyFourOptions = false } = {}) {
   return { subject, topic, questionText, options, correctAnswer, marks, negativeMarks };
 }
 
-function ownershipFilter(user) {
+// A teacher's bank: their own questions plus the ones colleagues shared with them.
+async function ownershipFilter(user) {
   const filter = { organizationId: user.organizationId, isDeleted: false };
-  if (!isAdmin(user)) filter.createdBy = user._id;
-  return filter;
+  if (isAdmin(user)) return filter;
+  const shared = await ContentShare.find({ organizationId: user.organizationId, kind: "mcq_question", recipientId: user._id }).distinct("itemId");
+  return { ...filter, $or: [{ createdBy: user._id }, { _id: { $in: shared } }] };
 }
 
 router.get("/", asyncHandler(async (req, res) => {
   const { page, limit, skip } = parsePaging(req.query, 20, 100);
-  const filter = ownershipFilter(req.user);
+  const filter = await ownershipFilter(req.user);
   if (req.query.subject) filter.subject = String(req.query.subject);
   if (req.query.search) filter.questionText = { $regex: escapeRegex(req.query.search), $options: "i" };
 
   const [total, questions] = await Promise.all([
     McqQuestion.countDocuments(filter),
-    McqQuestion.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+    McqQuestion.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
   ]);
-  res.json({ questions, total, page, limit });
+  // access: owner (or admin), or the permission a colleague's share gives.
+  const shares = isAdmin(req.user) ? [] : await ContentShare.find({ kind: "mcq_question", recipientId: req.user._id, itemId: { $in: questions.map((q) => q._id) } }).select("itemId permission").lean();
+  const shared = new Map(shares.map((s) => [String(s.itemId), s.permission]));
+  const withAccess = questions.map((q) => ({ ...q, access: isAdmin(req.user) || sameId(q.createdBy, req.user._id) ? "owner" : shared.get(String(q._id)) || "view" }));
+  res.json({ questions: withAccess, total, page, limit });
 }));
 
 router.get("/subjects", asyncHandler(async (req, res) => {
-  const subjects = await McqQuestion.distinct("subject", ownershipFilter(req.user));
+  const subjects = await McqQuestion.distinct("subject", await ownershipFilter(req.user));
   res.json(subjects.sort());
 }));
 
@@ -83,20 +92,56 @@ router.post("/bulk", asyncHandler(async (req, res) => {
   res.status(201).json({ questions: created, count: created.length });
 }));
 
-async function findOwnedQuestion(req) {
+// need: "owner" (owner or admin), "edit" (also a colleague with edit access) or "view" (any share).
+async function findQuestion(req, need = "owner") {
   if (!isObjectId(req.params.id)) throw httpError(404, "Question not found");
   const question = await McqQuestion.findOne({ _id: req.params.id, organizationId: req.user.organizationId, isDeleted: false });
   if (!question) throw httpError(404, "Question not found");
-  if (!isAdmin(req.user) && !sameId(question.createdBy, req.user._id)) throw httpError(403, "Forbidden");
+  if (isAdmin(req.user) || sameId(question.createdBy, req.user._id)) return question;
+  const share = need === "owner" ? null : await shareFor("mcq_question", question._id, req.user._id);
+  if (!share) throw httpError(403, "Forbidden");
+  if (need === "edit" && share.permission !== "edit") throw httpError(403, "This question was shared with you to view only");
   return question;
 }
+const findOwnedQuestion = (req) => findQuestion(req, "owner");
+
+const EDITABLE = ["subject", "topic", "questionText", "options", "correctAnswer", "marks", "negativeMarks"];
 
 router.patch("/:id", asyncHandler(async (req, res) => {
-  const question = await findOwnedQuestion(req);
+  const question = await findQuestion(req, "edit");
+  assertVersion(question, req.body);
+  const before = Object.fromEntries(EDITABLE.map((k) => [k, question[k]]));
   const data = validateQuestion({ ...question.toObject(), ...req.body });
+  const fields = changedFields(JSON.parse(JSON.stringify(before)), data);
   Object.assign(question, data);
   await question.save();
+  if (fields.length) await recordRevision(question, "question", req.user, "Edited", { fields, before });
   res.json(question);
+}));
+
+// ---- Sharing a question with colleagues who use MCQ ----
+router.get("/:id/shares", asyncHandler(async (req, res) => {
+  const question = await findOwnedQuestion(req);
+  res.json(await listShares("mcq_question", question._id));
+}));
+
+router.post("/:id/shares", asyncHandler(async (req, res) => {
+  const question = await findOwnedQuestion(req);
+  const recipients = await cleanRecipients(req.user, req.body.recipientIds, { mayReceive: mayUseMcq });
+  if (recipients.some((p) => sameId(p._id, question.createdBy))) throw httpError(400, "That person wrote this question");
+  const permission = cleanPermission(req.body.permission);
+  res.status(201).json(await shareContent(req, { kind: "mcq_question", item: question, title: question.questionText.slice(0, 80), recipients, permission }));
+}));
+
+router.delete("/:id/shares/:recipientId", asyncHandler(async (req, res) => {
+  const question = await findOwnedQuestion(req);
+  await revokeContent(req, { kind: "mcq_question", item: question, title: question.questionText.slice(0, 80), recipientId: req.params.recipientId });
+  res.json(await listShares("mcq_question", question._id));
+}));
+
+router.get("/:id/history", asyncHandler(async (req, res) => {
+  const question = await findQuestion(req, "view");
+  res.json(await revisionsOf("question", question._id));
 }));
 
 router.delete("/:id", asyncHandler(async (req, res) => {

@@ -8,6 +8,9 @@ const mcqTestShareSchema = new mongoose.Schema(
     teacherId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     sharedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     sharedAt: { type: Date, default: Date.now },
+    // edit: work on the test like its owner (questions, settings, assigning students). view: read it and
+    // follow results. Shares made before this field existed were full access, so the default is edit.
+    permission: { type: String, enum: ["view", "edit"], default: "edit" },
   },
   { timestamps: true }
 );

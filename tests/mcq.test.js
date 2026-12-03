@@ -405,8 +405,11 @@ describe("staff tooling", () => {
     const t = await makeTest();
     const share = await api.post(`/api/mcq/tests/${t._id}/share`, { token: w.adminA, body: { teacherId: w.teacher2.user._id } });
     assert.equal(share.status, 200, JSON.stringify(share.body));
-    const byTeacher = await api.post(`/api/mcq/tests/${t._id}/share`, { token: w.teacher1.token, body: { teacherId: w.teacher2.user._id } });
-    assert.equal(byTeacher.status, 403, "only admins share");
+    // The owner (teacher1) may share too; someone it was shared with may not share it on.
+    const byOwner = await api.post(`/api/mcq/tests/${t._id}/share`, { token: w.teacher1.token, body: { teacherId: w.teacher2.user._id } });
+    assert.equal(byOwner.status, 200, JSON.stringify(byOwner.body));
+    const byRecipient = await api.post(`/api/mcq/tests/${t._id}/share`, { token: w.teacher2.token, body: { teacherId: w.teacher1.user._id } });
+    assert.equal(byRecipient.status, 403, "only the owner or an admin shares");
 
     const seen = await api.get(`/api/mcq/tests/${t._id}`, { token: w.teacher2.token });
     assert.equal(seen.status, 200);

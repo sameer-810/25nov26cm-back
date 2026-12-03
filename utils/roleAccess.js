@@ -141,7 +141,42 @@ async function refreshRoleHolders(organizationId, roleId) {
   return holders.length;
 }
 
+// ---- More than one system role on one account ----
+//
+// Policy: a person holds a main role (user.role) plus extraRoles. They act in one role at a time, picked
+// with POST /api/auth/active-role, which puts it in their token. While acting in a role:
+//   - data scope is that role's (own students as teacher, own team as manager, everything as admin);
+//   - permissions are that role's defaults plus every custom role they hold (roleIds);
+//   - personal allow/deny exceptions belong to the main role and apply only while acting in it.
+// The account, its attendance, leave and history stay one record whatever role is active.
+const EXTRA_ROLE_CHOICES = ["org_admin", "manager", "teacher", "employee", "member"];
+
+const mainRoleOf = (user) => user.$locals?.mainRole || user.role;
+const heldRoles = (user) => [mainRoleOf(user), ...(user.extraRoles || []).filter((r) => r !== mainRoleOf(user))];
+
+function cleanExtraRoles(mainRole, list) {
+  if (!Array.isArray(list) || list.length > EXTRA_ROLE_CHOICES.length) throw httpError(400, "extraRoles must be a list of roles");
+  const roles = [...new Set(list.map(String))].filter((r) => r !== mainRole);
+  if (roles.length && !EXTRA_ROLE_CHOICES.includes(mainRole)) throw httpError(400, "Only staff accounts can hold more than one role");
+  const bad = roles.find((r) => !EXTRA_ROLE_CHOICES.includes(r));
+  if (bad) throw httpError(400, `"${bad.slice(0, 30)}" can't be added as another role`);
+  return roles;
+}
+
+// Switches a loaded user (never saved afterwards) to act in `role`, when they hold it.
+async function applyActiveRole(user, role) {
+  user.$locals = user.$locals || {};
+  user.$locals.mainRole = user.role;
+  if (!role || role === user.role || !(user.extraRoles || []).includes(role)) return user;
+  const org = await loadOrg(user.organizationId);
+  const grants = await roleGrants(user.organizationId, assignedRoleIds(user));
+  user.role = role;
+  user.access = role === "org_admin" ? [] : resolveAccess(role, org, grants, NO_OVERRIDES);
+  return user;
+}
+
 module.exports = {
+  EXTRA_ROLE_CHOICES, heldRoles, mainRoleOf, cleanExtraRoles, applyActiveRole,
   cleanRolePermissions, cleanRoleIds, cleanOverrides, assignedRoleIds, roleGrants,
   baseAccess, resolveAccess, overridesFrom, accessFor, refreshRoleHolders, loadOrg, MAX_ROLES_PER_USER,
 };

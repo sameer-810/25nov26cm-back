@@ -5,15 +5,16 @@ const AttendancePolicy = require("../models/AttendancePolicy");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { validatePassword } = require("../utils/passwordValidator");
-const { isSystemRole, manageableRoles } = require("../utils/roles");
+const { isSystemRole, manageableRoles, holdsRole } = require("../utils/roles");
 const { normalizeEmail, isValidEmail, isObjectId, httpError } = require("../utils/identity");
 const { requeueBiometricId } = require("../utils/biometricPunches");
+const { profileUpdate, PROFILE_FIELDS } = require("../utils/profileFields");
 const {
   generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable,
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 } = require("../utils/members");
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
-const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds } = require("../utils/roleAccess");
+const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 const { importMembers } = require("../utils/memberImport");
 const { importStudents } = require("../utils/studentImport");
@@ -111,8 +112,11 @@ router.post("/", ...roleMiddleware("superadmin", "org_admin", "manager", "teache
 // and creates each through createMember. Body: { rows, dryRun }; dryRun is the preview.
 router.post("/import", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
   const dryRun = req.body.dryRun === true;
-  const report = await importMembers({ user: req.user, rows: req.body.rows, dryRun });
-  if (!dryRun) await logActivity(req.user._id, req.user.organizationId, "members_imported", `${report.created} of ${report.total} rows imported`, req.ip);
+  // mode "update" completes existing people's details instead of adding new people.
+  const mode = req.body.mode === "update" ? "update" : "create";
+  const report = await importMembers({ user: req.user, rows: req.body.rows, dryRun, mode });
+  if (!dryRun && mode === "update") await logActivity(req.user._id, req.user.organizationId, "members_import_updated", `${report.updated} of ${report.total} people updated: ${report.changes.map((c) => `${c.name} (${c.fields.join(", ")})`).join("; ")}`.slice(0, 1000), req.ip);
+  else if (!dryRun) await logActivity(req.user._id, req.user.organizationId, "members_imported", `${report.created} of ${report.total} rows imported`, req.ip);
   res.status(dryRun ? 200 : 201).json(report);
 }));
 
@@ -130,7 +134,7 @@ async function managerFor(value, role, organizationId, selfId) {
   if (value === null || value === "") return null;
   if (role !== "employee") throw httpError(400, "Only an employee can report to a manager");
   if (!isObjectId(String(value)) || String(value) === String(selfId)) throw httpError(400, "Invalid manager");
-  if (!(await User.exists({ _id: String(value), organizationId, role: "manager", isActive: true }))) throw httpError(400, "The manager must be an active manager in this organization");
+  if (!(await User.exists({ _id: String(value), organizationId, ...holdsRole(["manager"]), isActive: true }))) throw httpError(400, "The manager must be an active manager in this organization");
   return String(value);
 }
 
@@ -184,6 +188,7 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
     if (update.biometricId !== (target.biometricId || "")) await assertBiometricIdAvailable(update.biometricId, targetOrgId, target._id);
   }
   if (req.body.position !== undefined) update.position = text(req.body.position);
+  Object.assign(update, profileUpdate(req.body));
 
   if (req.body.roleId !== undefined || (req.body.role !== undefined && req.body.role !== target.role)) {
     if (isSelf) return res.status(403).json({ message: "You cannot change your own role" });
@@ -195,6 +200,21 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
       update.role = resolved.role;
       update.roleId = resolved.roleId;
     }
+  }
+
+  // More system roles on the same account (utils/roleAccess.js). Admins only, never on themselves.
+  let extraRolesChange = "";
+  const nextMainRole = update.role || target.role;
+  if (req.body.extraRoles !== undefined || (update.role && (target.extraRoles || []).length)) {
+    if (req.body.extraRoles !== undefined && !["superadmin", "org_admin"].includes(actorRole)) return res.status(403).json({ message: "Only an admin can give someone more roles" });
+    const wanted = req.body.extraRoles !== undefined ? req.body.extraRoles : (EXTRA_ROLE_CHOICES.includes(nextMainRole) ? target.extraRoles : []);
+    const extraRoles = cleanExtraRoles(nextMainRole, wanted);
+    const before = (target.extraRoles || []).slice().sort().join(", ");
+    if (before !== extraRoles.slice().sort().join(", ")) {
+      if (isSelf) return res.status(403).json({ message: "You cannot change your own roles" });
+      extraRolesChange = `other roles: ${extraRoles.join(", ") || "none"} (was ${before || "none"})`;
+    }
+    update.extraRoles = extraRoles;
   }
 
   if (req.body.isActive !== undefined) {
@@ -255,6 +275,9 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
     if (errors.length) return res.status(400).json({ message: errors.join(", ") });
   }
 
+  // Profile history: which details changed, never their values (Activity Logs).
+  const PROFILE_KEYS = ["firstName", "lastName", "email", "phone", "studentWhatsapp", "parentWhatsapp", "education", "location", "position", "biometricId", "departmentId", "managerId", ...Object.keys(PROFILE_FIELDS)];
+  const profileChanged = PROFILE_KEYS.filter((k) => update[k] !== undefined && String(update[k] ?? "") !== String(target[k] ?? ""));
   Object.assign(target, update);
   if (hasPassword) {
     target.password = String(req.body.password);
@@ -264,6 +287,8 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
   await target.save();
   if (target.biometricId) await requeueBiometricId(targetOrgId, target.biometricId);
   if (accessChange) await logActivity(req.user._id, targetOrgId, "permissions_updated", `${target.username}: ${accessChange}`.slice(0, 500), req.ip);
+  if (profileChanged.length) await logActivity(req.user._id, targetOrgId, "profile_updated", `${target.username}: ${profileChanged.join(", ")}`.slice(0, 500), req.ip);
+  if (extraRolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${extraRolesChange}`.slice(0, 500), req.ip);
   if (rolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${rolesChange}`.slice(0, 500), req.ip);
 
   if (Array.isArray(req.body.assignedSchedules)) {

@@ -10,6 +10,8 @@ const { permissionsOf } = require("../utils/permissions");
 const { startSession, endSession } = require("../utils/sessions");
 const Organization = require("../models/Organization");
 const { isObjectId } = require("../utils/identity");
+const { applyActiveRole, heldRoles, mainRoleOf } = require("../utils/roleAccess");
+const { logActivity } = require("../utils/activityLogger");
 const { contextFor, runInContext, runShared, eachDatabase, findAcrossDatabases, als } = require("../utils/tenancy");
 
 const router = express.Router();
@@ -17,10 +19,11 @@ const router = express.Router();
 // The token carries the user's tokenVersion so a password change or reset
 // invalidates every previously issued token (see middleware/auth.js). sid names the
 // login session (utils/sessions.js), so activity and sign-out are recorded against it.
-function generateToken(user, sid) {
+// ar names the role a person with more than one role is acting in (utils/roleAccess.js).
+function generateToken(user, sid, ar) {
   // oid names the organization, which picks the database every later request runs against.
   const oid = user.organizationId ? String(user.organizationId._id || user.organizationId) : undefined;
-  return jwt.sign({ userId: user._id.toString(), tv: user.tokenVersion || 0, ...(oid ? { oid } : {}), ...(sid ? { sid } : {}) }, process.env.SESSION_SECRET, { expiresIn: "30d" });
+  return jwt.sign({ userId: user._id.toString(), tv: user.tokenVersion || 0, ...(oid ? { oid } : {}), ...(sid ? { sid } : {}), ...(ar ? { ar } : {}) }, process.env.SESSION_SECRET, { expiresIn: "30d" });
 }
 
 // Used to keep response time similar when the account does not exist.
@@ -92,7 +95,7 @@ router.post("/login", authLimiter, asyncHandler(async (req, res) => {
     delete userObj.tokenVersion;
 
     const sid = await startSession(user, req);
-    return res.json({ token: generateToken(user, sid), user: { ...userObj, permissions: permissionsOf(user) } });
+    return res.json({ token: generateToken(user, sid), user: { ...userObj, ...roleFields(user), permissions: permissionsOf(user) } });
   });
 }));
 
@@ -103,12 +106,29 @@ router.post("/logout", authMiddleware, asyncHandler(async (req, res) => {
   res.json({ message: "Signed out" });
 }));
 
+// Every role the person holds, the main one and the one they are acting in now.
+const roleFields = (user) => ({ roles: heldRoles(user), mainRole: mainRoleOf(user), activeRole: user.role });
+
 router.get("/me", authMiddleware, asyncHandler(async (req, res) => {
   const user = await User.findById(req.user._id)
     .select("-password -tokenVersion")
     .populate("organizationId");
+  await applyActiveRole(user, req.user.role);
   // What this person may open, decided on the server; the menu shows exactly these.
-  return res.json({ ...user.toObject(), permissions: permissionsOf(user) });
+  return res.json({ ...user.toObject(), ...roleFields(user), permissions: permissionsOf(user) });
+}));
+
+// Act in another role the person holds. Same account and session; only the token's role changes.
+router.post("/active-role", authMiddleware, asyncHandler(async (req, res) => {
+  const role = String(req.body.role || "");
+  const user = await User.findById(req.user._id).select("-password").populate("organizationId");
+  if (!heldRoles(user).includes(role)) return res.status(400).json({ message: "You don't hold that role" });
+  await applyActiveRole(user, role);
+  await logActivity(user._id, user.organizationId?._id || user.organizationId, "active_role_changed", `Now acting as ${role}`, req.ip);
+  const userObj = user.toObject();
+  delete userObj.tokenVersion;
+  const token = generateToken(user, req.sessionId, role === mainRoleOf(user) ? undefined : role);
+  return res.json({ token, user: { ...userObj, ...roleFields(user), permissions: permissionsOf(user) } });
 }));
 
 router.post("/impersonate/:userId", authMiddleware, asyncHandler(async (req, res) => {
@@ -155,7 +175,7 @@ router.put("/change-password", authLimiter, authMiddleware, asyncHandler(async (
   await user.save();
 
   // Other sessions are now invalid; hand this device a fresh token.
-  return res.json({ message: "Password updated successfully", token: generateToken(user, req.sessionId) });
+  return res.json({ message: "Password updated successfully", token: generateToken(user, req.sessionId, req.user.role === user.role ? undefined : req.user.role) });
 }));
 
 module.exports = router;

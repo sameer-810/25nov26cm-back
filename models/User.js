@@ -28,6 +28,18 @@ const userSchema = new mongoose.Schema(
     roleId: { type: mongoose.Schema.Types.ObjectId, ref: "Role", default: null },
     // Custom roles held on top of the system role; their permissions combine (utils/roleAccess.js).
     roleIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Role" }], default: [] },
+    // More system roles held by the same account (e.g. a teacher who is also an admin). One identity,
+    // one attendance history: the person picks which role they act in (utils/roleAccess.js activeRole).
+    extraRoles: { type: [String], default: [] },
+    // Profile details an admin can fill in any time; all optional.
+    dateOfBirth: { type: String, default: "" },
+    gender: { type: String, trim: true, default: "" },
+    address: { type: String, trim: true, default: "" },
+    alternatePhone: { type: String, trim: true, default: "" },
+    emergencyContactName: { type: String, trim: true, default: "" },
+    emergencyContactPhone: { type: String, trim: true, default: "" },
+    joiningDate: { type: String, default: "" },
+    employmentType: { type: String, default: "" },
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: "Organization" },
     departmentId: { type: mongoose.Schema.Types.ObjectId, ref: "Department" },
     managerId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },

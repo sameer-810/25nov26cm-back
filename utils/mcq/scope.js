@@ -88,6 +88,24 @@ async function assertTestAccess(test, user) {
   if (!(await canAccessTest(test, user))) throw httpError(403, "Forbidden");
 }
 
+// owner, admin, edit (shared to work on it), view (shared to read it), or null.
+async function testRole(test, user) {
+  if (sameId(test.createdBy, user._id)) return "owner";
+  if (isAdmin(user)) return "admin";
+  const share = await McqTestShare.findOne({ testId: test._id, teacherId: user._id }).select("permission").lean();
+  return share ? share.permission || "edit" : null;
+}
+
+async function assertTestEdit(test, user) {
+  const role = await testRole(test, user);
+  if (!role) throw httpError(403, "Forbidden");
+  if (role === "view") throw httpError(403, "This test was shared with you to view only. Ask its owner for edit access.");
+  return role;
+}
+
+// Whether someone (a stored user, not the signed-in one) may open the MCQ module in any role they hold.
+const mayUseMcq = (person) => isStaff(person) || (person.extraRoles || []).some((r) => STAFF_ROLES.includes(r));
+
 // Test ids a non-admin staff member may see (own + shared). Returns null for
 // admins, meaning "no restriction".
 async function accessibleTestIds(user) {
@@ -155,6 +173,9 @@ module.exports = {
   findOrgTest,
   canAccessTest,
   assertTestAccess,
+  testRole,
+  assertTestEdit,
+  mayUseMcq,
   accessibleTestIds,
   getDateFilter,
   escapeRegex,

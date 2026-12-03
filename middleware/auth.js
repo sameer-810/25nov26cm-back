@@ -6,6 +6,7 @@ const { missingPermission } = require("../utils/permissions");
 const { touchSession, sessionEnded } = require("../utils/sessions");
 const { contextFor, runInContext, runForOrganization } = require("../utils/tenancy");
 const { isObjectId } = require("../utils/identity");
+const { applyActiveRole } = require("../utils/roleAccess");
 
 const authMiddleware = async (req, res, next) => {
   try {
@@ -54,6 +55,9 @@ async function signedIn(req, res, next, decoded) {
     if (!user.isActive) {
       return res.status(403).json({ message: "Account is deactivated" });
     }
+
+    // A person with more than one role acts in the one named in their token (utils/roleAccess.js).
+    await applyActiveRole(user, decoded.ar);
 
     // One check for every route, so a new route can't forget it.
     if (user.role === "member" && !memberMayUse(user, req.originalUrl)) {
