@@ -12,6 +12,11 @@ const courseTopicSchema = new mongoose.Schema(
     subject: { type: String, trim: true, default: "", maxlength: 200 },
     title: { type: String, required: true, trim: true, maxlength: 300 },
     order: { type: Number, default: 0 },
+    // Day-wise plan: the teaching day it belongs to (null: not planned on a day) and what to teach.
+    day: { type: Number, min: 1, max: 1000, default: null },
+    description: { type: String, trim: true, default: "", maxlength: 2000 },
+    objectives: { type: String, trim: true, default: "", maxlength: 2000 },
+    assignment: { type: String, trim: true, default: "", maxlength: 2000 },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

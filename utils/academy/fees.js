@@ -68,6 +68,15 @@ async function receiptDetail(organizationId, paymentId, { studentId } = {}) {
   return { ...paymentView(payment, reversed, !!studentId), invoice };
 }
 
+// A student's overall fee status from their invoices (each already withStatus): none, paid, partial, pending or overdue.
+function accountStatus(invoices) {
+  if (!invoices.length) return "none";
+  const unpaid = invoices.filter((i) => i.balanceMinor > 0);
+  if (unpaid.some((i) => i.status === "overdue")) return "overdue";
+  if (!unpaid.length) return "paid";
+  return invoices.some((i) => i.paidMinor > 0) ? "partial" : "pending";
+}
+
 // One student's fees for staff: the same invoices and payments the Fees pages read, never a copy.
 async function studentAccount(organizationId, studentId) {
   const today = await getOrgToday(organizationId);
@@ -84,8 +93,7 @@ async function studentAccount(organizationId, studentId) {
   const overdueMinor = total(unpaid.filter((i) => i.status === "overdue"), "balanceMinor");
   const outstandingMinor = total(unpaid, "balanceMinor");
   const paidMinor = total(invoices, "paidMinor");
-  let status = "none";
-  if (invoices.length) status = overdueMinor ? "overdue" : !outstandingMinor ? "paid" : paidMinor ? "partial" : "pending";
+  const status = accountStatus(invoices);
   return {
     summary: {
       billedMinor: total(invoices, "amountMinor"), paidMinor, outstandingMinor, overdueMinor, status,
@@ -178,5 +186,5 @@ async function reversePayment(organizationId, paymentId, actor, input) {
 
 module.exports = {
   INVOICE_STATUSES, minorAmount, formatMinor, invoiceStatus, withStatus, statusFilter, formatInvoiceKey, nextInvoiceKey,
-  invoiceDetail, receiptDetail, recordPayment, reversePayment, studentAccount, inTransaction,
+  invoiceDetail, receiptDetail, recordPayment, reversePayment, studentAccount, accountStatus, inTransaction,
 };

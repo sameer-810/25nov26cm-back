@@ -53,6 +53,18 @@ async function assertNoClash(lecture, session) {
   throw httpError(409, `${who} already has a lecture from ${clash.startTime} to ${clash.endTime} on ${date}`);
 }
 
+// The same syllabus topic taught to the same batch twice on one day is usually a double entry.
+// lecture.$locals.allowRepeatTopic (the "Teach again" tick) saves it anyway.
+async function assertTopicNotRepeated(lecture, session) {
+  const ids = (lecture.coveredTopics || []).map((c) => c.topicId);
+  if (!ids.length || lecture.$locals.allowRepeatTopic) return;
+  const { _id, organizationId, batchId, date } = lecture;
+  const repeat = await Lecture.findOne({
+    organizationId, batchId, date, _id: { $ne: _id }, isActive: true, status: { $ne: "cancelled" }, "coveredTopics.topicId": { $in: ids },
+  }).select("title startTime").session(session).lean();
+  if (repeat) throw httpError(409, `This batch was already taught one of these topics on ${date} in "${repeat.title}" at ${repeat.startTime}. Tick Teach again to save it anyway.`);
+}
+
 // Two simultaneous requests could each see a free slot. Writing the teacher's and
 // the batch's row for that day makes them queue, so the second sees the first.
 async function saveWithoutClash(lecture) {
@@ -65,7 +77,7 @@ async function saveWithoutClash(lecture) {
   try {
     await session.withTransaction(async () => {
       await AcademyCounter.updateMany({ organizationId, key: { $in: keys } }, { $inc: { seq: 1 } }, { session });
-      if (lecture.status !== "cancelled") await assertNoClash(lecture, session);
+      if (lecture.status !== "cancelled") { await assertNoClash(lecture, session); await assertTopicNotRepeated(lecture, session); }
       await lecture.save({ session });
     });
   } finally {

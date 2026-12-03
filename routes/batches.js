@@ -1,7 +1,9 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Batch = require("../models/Batch");
 const Course = require("../models/Course");
+const CourseTopic = require("../models/CourseTopic");
 const { endDateFor } = require("../utils/academy/duration");
 const User = require("../models/User");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
@@ -28,8 +30,16 @@ router.get("/", asyncHandler(async (req, res) => {
     .populate("teacherId", "firstName lastName")
     .populate("students", canSeeContacts(role) ? STAFF_VIEW : STUDENT_VIEW)
     .sort({ createdAt: -1 })
-    .limit(500);
-  return res.json(batches);
+    .limit(500)
+    .lean();
+  // Each batch follows its course syllabus: how many topics and planned days it has.
+  const courseIds = [...new Set(batches.map((b) => String(b.courseId?._id || "")).filter(Boolean))];
+  const counts = courseIds.length ? await CourseTopic.aggregate([
+    { $match: { organizationId, courseId: { $in: courseIds.map((id) => new mongoose.Types.ObjectId(id)) }, isActive: true } },
+    { $group: { _id: "$courseId", topics: { $sum: 1 }, days: { $addToSet: "$day" } } },
+  ]) : [];
+  const byCourse = new Map(counts.map((c) => [String(c._id), { topics: c.topics, days: c.days.filter((d) => d !== null).length }]));
+  return res.json(batches.map((b) => ({ ...b, syllabus: byCourse.get(String(b.courseId?._id)) || { topics: 0, days: 0 } })));
 }));
 
 // Students and teachers to pick from on the Batches page; only people who can save a batch need them.

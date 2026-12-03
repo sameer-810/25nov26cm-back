@@ -28,14 +28,40 @@ function paise(value, label) {
   return Math.round(amount * 100);
 }
 
+// The sheet's Payment Status, as the invoice will work it out. Blank is not checked.
+const STATUS_WORDS = { paid: "paid", "fully paid": "paid", partial: "partial", "partially paid": "partial", unpaid: "unpaid", pending: "unpaid", due: "unpaid", "not paid": "unpaid", overdue: "overdue" };
+
+function paymentStatus(value) {
+  const raw = cell(value);
+  if (!raw) return "";
+  const status = STATUS_WORDS[raw.toLowerCase().replace(/s+/g, " ")];
+  if (!status) throw httpError(400, `Payment status "${raw}" must be Paid, Partial, Unpaid or Overdue`);
+  return status;
+}
+
+// Checks the status against the amounts and due date, so the invoice shows the status the sheet says.
+function assertStatusMatches(status, { total, received, dueDate, today }) {
+  if (!status) return;
+  const balance = total - received;
+  const problem = !total ? "there are no Total fees"
+    : status === "paid" && balance ? `the balance is ${fees.formatMinor(balance)}`
+      : status === "partial" && (!received || !balance) ? (received ? "nothing is left to pay" : "nothing was received")
+        : status === "unpaid" && received ? `${fees.formatMinor(received)} was received`
+          : status === "overdue" && !balance ? "nothing is left to pay"
+            : status === "overdue" && dueDate >= today ? `the balance is due on ${dueDate}, not before today (add a Due date column)`
+              : (status === "partial" || status === "unpaid") && dueDate < today ? `the balance was due on ${dueDate}, so it is Overdue (add a later Due date or mark it Overdue)`
+                : "";
+  if (problem) throw httpError(400, `Payment status says ${status[0].toUpperCase()}${status.slice(1)} but ${problem}`);
+}
+
 // YYYY-MM-DD, or day first as Indian sheets write it: 5/1/2026, 05-01-2026, 05.01.26.
-function isoDate(value) {
+function isoDate(value, label = "Joining date") {
   const raw = cell(value);
   if (!raw) return "";
   if (isValidDateString(raw)) return raw;
   const m = raw.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
   const date = m && `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-  if (!date || !isValidDateString(date)) throw httpError(400, `Joining date "${raw}" must be a date like 2026-01-05 or 05/01/2026`);
+  if (!date || !isValidDateString(date)) throw httpError(400, `${label} "${raw}" must be a date like 2026-01-05 or 05/01/2026`);
   return date;
 }
 
@@ -55,9 +81,10 @@ async function usernameFor(name, phone, taken) {
 }
 
 // Rows arrive mapped by the browser: { userId, name, phone, email, education, location, course, totalFees,
-// received, balance, joiningDate, paymentStatus }. Each becomes a student through createMember,
+// received, balance, joiningDate, dueDate, paymentStatus }. Each becomes a student through createMember,
 // plus a fee invoice for the total with what was received recorded as one payment, all in one
-// transaction. Payment status isn't stored: the invoice works it out from the amounts.
+// transaction. Payment status isn't stored: it is checked against the amounts, and the invoice works it out
+// from them, so it follows every later payment.
 async function importStudents({ user, rows, dryRun = false }) {
   if (!Array.isArray(rows) || !rows.length) throw httpError(400, "No rows to import");
   if (rows.length > MAX_IMPORT) throw httpError(400, `Import up to ${MAX_IMPORT} rows at a time`);
@@ -85,6 +112,11 @@ async function importStudents({ user, rows, dryRun = false }) {
         throw httpError(400, `Balance ${cell(row.balance)} isn't total fees minus total received (${fees.formatMinor(total - received)})`);
       }
       const joined = isoDate(row.joiningDate) || today;
+      const status = paymentStatus(row.paymentStatus);
+      // The balance falls due on the Due date column, or else on the joining date. A Partial or Unpaid row
+      // without a Due date that joined earlier is due today, so it isn't shown as Overdue on import.
+      const dueDate = isoDate(row.dueDate, "Due date") || ((status === "partial" || status === "unpaid") && joined < today ? today : joined);
+      assertStatusMatches(status, { total, received, dueDate, today });
 
       const userId = cell(row.userId);
       if (userId && seenIds.has(userId)) { report.duplicates.push({ row: line, name, reason: `Same User ID as row ${seenIds.get(userId)}` }); continue; }
@@ -113,7 +145,7 @@ async function importStudents({ user, rows, dryRun = false }) {
         const [invoice] = await FeeInvoice.create([{
           organizationId, studentId: student._id, studentName: name, createdBy: user._id,
           invoiceKey: fees.formatInvoiceKey(await reserveNumbers(organizationId, "invoice")),
-          title: (course ? `${course} fees` : "Course fees").slice(0, 150), amountMinor: total, dueDate: joined,
+          title: (course ? `${course} fees` : "Course fees").slice(0, 150), amountMinor: total, dueDate,
           paidMinor: received, receiptCount: received ? 1 : 0, notes: "Imported from Excel",
         }], { session });
         if (received) {

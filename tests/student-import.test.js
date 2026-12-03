@@ -48,8 +48,8 @@ test("a preview saves nothing, and the import creates students, invoices and pay
   const [invoice] = invoices;
   assert.equal(invoice.amountMinor, 2500000);
   assert.equal(invoice.paidMinor, 1000000);
-  assert.equal(invoice.dueDate, "2026-01-05");
-  assert.equal(invoice.status, "overdue");
+  assert.ok(invoice.dueDate > "2026-01-05", "a Partial row joined earlier is due on the import day, not overdue");
+  assert.equal(invoice.status, "partial");
 
   const again = await api.post("/api/users/import-students", { token: w.adminA, body: { rows: rows.slice(0, 1), dryRun: true } });
   assert.equal(again.body.duplicates.length, 1, "the same contact isn't imported twice");

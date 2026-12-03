@@ -115,6 +115,7 @@ router.post("/", staffOnly, asyncHandler(async (req, res) => {
     eligibleStudents: batch.students,
     createdBy: user._id,
   });
+  lecture.$locals.allowRepeatTopic = body.allowRepeatTopic === true;
   await saveWithoutClash(lecture);
 
   const told = [...batch.students, lecture.teacherId].map(String).filter((id) => id !== String(user._id));
@@ -155,7 +156,10 @@ router.put("/:id", staffOnly, asyncHandler(async (req, res) => {
   }
   const before = coveredIds(lecture).map(String);
   Object.assign(lecture, await teaching(body, lecture.batchId, user.organizationId, { user, previous: lecture.coveredTopics || [] }));
+  const changed = lecture.modifiedPaths().filter((p) => !p.includes("."));
+  lecture.$locals.allowRepeatTopic = body.allowRepeatTopic === true;
   await saveWithoutClash(lecture);
+  if (changed.length) await logActivity(user._id, lecture.organizationId, "lecture_updated", `${lecture.title} on ${lecture.date}: changed ${changed.join(", ")}`, req.ip);
   const after = coveredIds(lecture).map(String);
   if (before.length !== after.length || before.some((id, i) => id !== after[i])) await resyncLectureTopics(lecture, before, user);
   res.json(await lecture.populate(LECTURE_VIEW));

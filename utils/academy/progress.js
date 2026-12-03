@@ -213,10 +213,10 @@ const inRange = (from, to) => (from || to ? { ...(from ? { $gte: from } : {}), .
 // Everything about one student's progress, optionally limited to lectures between two dates.
 async function studentProgress(organizationId, studentId, { from, to } = {}) {
   const range = inRange(from, to);
-  const batches = await Batch.find({ organizationId, students: studentId }).populate("courseId", "title").select("batchName courseId startDate endDate status").lean();
+  const batches = await Batch.find({ organizationId, students: studentId }).populate("courseId", "title").populate("teacherId", "firstName lastName").select("batchName courseId teacherId startDate endDate status").lean();
   const topicFilter = { organizationId, studentId, ...(range ? { originalDate: range } : {}) };
   const [topics, attendance] = await Promise.all([
-    StudentTopic.find(topicFilter).populate("lecturerId", "firstName lastName").sort({ originalDate: 1 }).lean(),
+    StudentTopic.find(topicFilter).populate("lecturerId", "firstName lastName").populate("topicId", "day").sort({ originalDate: 1 }).lean(),
     LectureAttendance.find({ organizationId, studentId, ...(range ? { date: range } : {}) })
       .populate({ path: "lectureId", select: "title subject portion date startTime endTime actualStartTime actualEndTime durationMinutes teacherId", populate: { path: "teacherId", select: "firstName lastName" } })
       .populate("markedBy", "firstName lastName")
@@ -224,14 +224,19 @@ async function studentProgress(organizationId, studentId, { from, to } = {}) {
   ]);
   // A pending topic the student missed (absent, or check-in denied) needs a recovery session.
   const missed = new Set(attendance.filter((a) => a.kind === "regular" && MISSED.includes(a.status)).map((a) => String(a.lectureId?._id || a.lectureId)));
-  for (const t of topics) t.recoveryRequired = t.status === "pending" && missed.has(String(t.originalLectureId));
+  for (const t of topics) {
+    t.recoveryRequired = t.status === "pending" && missed.has(String(t.originalLectureId));
+    t.day = t.topicId?.day ?? null; // the syllabus day it belongs to
+    t.topicId = t.topicId?._id ?? null;
+  }
   const lecturesAssigned = await assignedLectureCounts(organizationId, studentId, batches.map((b) => b._id), range);
   const courseIds = [...new Set(batches.map((b) => String(b.courseId?._id || b.courseId)).filter(Boolean))];
   const syllabus = await CourseTopic.aggregate([
     { $match: { organizationId, courseId: { $in: courseIds.map((id) => new mongoose.Types.ObjectId(id)) }, isActive: true } },
-    { $group: { _id: "$courseId", n: { $sum: 1 } } },
+    { $group: { _id: "$courseId", n: { $sum: 1 }, days: { $addToSet: "$day" } } },
   ]);
   const syllabusSize = Object.fromEntries(syllabus.map((s) => [String(s._id), s.n]));
+  const syllabusDays = Object.fromEntries(syllabus.map((s) => [String(s._id), s.days.filter((d) => d !== null).length]));
 
   const courses = batches.map((b) => {
     const mine = topics.filter((t) => String(t.batchId) === String(b._id));
@@ -242,6 +247,8 @@ async function studentProgress(organizationId, studentId, { from, to } = {}) {
     const total = Math.max(syllabusSize[String(b.courseId?._id)] || 0, mine.length);
     return {
       batchId: b._id, batchName: b.batchName, course: b.courseId?.title || "", status: b.status,
+      teacher: [b.teacherId?.firstName, b.teacherId?.lastName].filter(Boolean).join(" "),
+      syllabusTopics: syllabusSize[String(b.courseId?._id)] || 0, syllabusDays: syllabusDays[String(b.courseId?._id)] || 0,
       totalPortion: total, completed, pending, notYetTaught: Math.max(0, total - mine.length),
       recoveryRequired: mine.filter((t) => t.recoveryRequired).length,
       progress: total ? Math.round((completed / total) * 100) : 0,

@@ -13,6 +13,7 @@ const { getOrgToday } = require("../utils/orgTime");
 const { logActivity } = require("../utils/activityLogger");
 const { requireAcademy, allowRoles, optionalText, requiredText, dateOrEmpty } = require("../utils/academy/access");
 const { studentInvoices } = require("../utils/academy/studentRecords");
+const { accountStatus } = require("../utils/academy/fees");
 const { visibleStudentIds, loadStudent, studentProgress, pendingRecoveries, recordMakeup, note } = require("../utils/academy/progress");
 const Lecture = require("../models/Lecture");
 const { progressWorkbook } = require("../utils/academy/progressExport");
@@ -35,6 +36,20 @@ const range = (query) => {
 
 // ---- Syllabus ----
 
+// Day number and the day-wise details of a topic, from a create, edit or bulk row. Only fields sent are returned.
+function topicDetails(body, { partial = false } = {}) {
+  const out = {};
+  if (!partial || body.day !== undefined) {
+    const day = body.day === "" || body.day === null || body.day === undefined ? null : Number(body.day);
+    if (day !== null && (!Number.isInteger(day) || day < 1 || day > 1000)) throw httpError(400, "Day must be a whole number from 1 to 1000");
+    out.day = day;
+  }
+  for (const [field, label] of [["description", "Description"], ["objectives", "Learning objectives"], ["assignment", "Practical assignment"]]) {
+    if (!partial || body[field] !== undefined) out[field] = optionalText(body[field], label, 2000);
+  }
+  return out;
+}
+
 async function loadCourse(req) {
   if (!isObjectId(req.params.courseId)) throw httpError(404, "Course not found");
   const course = await Course.findOne({ _id: req.params.courseId, organizationId: req.user.organizationId, isActive: true }).lean();
@@ -54,6 +69,7 @@ router.post("/courses/:courseId/topics", staffOnly, asyncHandler(async (req, res
   const topic = await CourseTopic.create({
     organizationId: req.user.organizationId, courseId: course._id,
     title: requiredText(req.body.title, "Topic", 300), subject: optionalText(req.body.subject, "Subject or module", 200), order,
+    ...topicDetails(req.body),
   });
   res.status(201).json(topic);
 }));
@@ -74,6 +90,7 @@ router.put("/topics/:id", staffOnly, asyncHandler(async (req, res) => {
   if (req.body.title !== undefined) topic.title = requiredText(req.body.title, "Topic", 300);
   if (req.body.subject !== undefined) topic.subject = optionalText(req.body.subject, "Subject or module", 200);
   if (Number.isInteger(req.body.order)) topic.order = req.body.order;
+  Object.assign(topic, topicDetails(req.body, { partial: true }));
   await topic.save();
   res.json(topic);
 }));
@@ -86,7 +103,7 @@ router.delete("/topics/:id", staffOnly, asyncHandler(async (req, res) => {
   res.json({ message: "Topic removed" });
 }));
 
-// Many topics at once, from the Bulk Add Syllabus box: topics: [{ subject, title }]. A topic the course
+// Many topics at once, from the Bulk Add Syllabus box: topics: [{ subject, title, day? }]. A topic the course
 // already has (same module and title, ignoring case and spacing) or that repeats in the paste is skipped,
 // so importing the same syllabus twice adds nothing; new topics go after the existing ones.
 // ponytail: two imports sent at the same instant could both add a topic; a unique index on normalized
@@ -113,8 +130,10 @@ router.post("/courses/:courseId/topics/bulk", staffOnly, asyncHandler(async (req
     const reason = !title ? "The topic is empty" : title.length > 300 ? "The topic is longer than 300 characters"
       : subject.length > 200 ? "The module name is longer than 200 characters" : seen.has(key) ? "Already in the syllabus" : "";
     if (reason) return skipped.push({ row: i + 1, subject, title, reason });
+    let details;
+    try { details = topicDetails(row || {}); } catch (err) { return skipped.push({ row: i + 1, subject, title, reason: err.message }); }
     seen.add(key);
-    added.push({ organizationId, courseId: course._id, subject, title, order: order++ });
+    added.push({ organizationId, courseId: course._id, subject, title, order: order++, ...details });
   });
   if (added.length) {
     const session = await currentConnection().startSession();
@@ -241,7 +260,7 @@ async function fullProgress(organizationId, student, dates, forStudent = false) 
     mcqProgress(organizationId, student._id, { ...dates, forStudent }),
   ]);
   const fees = invoices.reduce((all, i) => ({ billed: all.billed + i.amountMinor, paid: all.paid + i.paidMinor, balance: all.balance + i.balanceMinor }), { billed: 0, paid: 0, balance: 0 });
-  return { student, ...progress, dailyAttendance: attendance, fees, mcq };
+  return { student, ...progress, dailyAttendance: attendance, fees: { ...fees, status: accountStatus(invoices) }, mcq };
 }
 
 router.get("/me", allowRoles("student"), asyncHandler(async (req, res) => {
