@@ -109,8 +109,9 @@ const listAway = (kind) => asyncHandler(async (req, res) => {
   res.json(await TimeBreak.find(filter).sort({ date: -1, startTime: 1 }).limit(1000));
 });
 
-// ---- Breaks: the work timer is saved first, then the break runs on its own. ----
-// Breaks are TimeBreak records, never TimeEntry, so no work total, approval or task count sees them.
+// ---- Breaks: taken with or without a task running. A running task is saved first, then the
+// break runs on its own. Breaks are TimeBreak records, never TimeEntry, so no work total, approval
+// or task count sees them, and ending one never starts work. ----
 
 router.get("/break", asyncHandler(async (req, res) => {
   res.json(await TimeBreak.findOne({ userId: req.user._id, status: "running", ...BREAKS }));
@@ -120,20 +121,25 @@ router.post("/break/start", asyncHandler(async (req, res) => {
   const away = await runningAway(req.user._id);
   if (away) throw httpError(409, away.kind === "lecture" ? awayMessage(away) : "A break is already running");
   const entry = await TimeEntry.findOne({ userId: req.user._id, status: "running" });
-  if (!entry) throw httpError(400, "Start a work task before taking a break");
   await assertLocation(req);
   const now = new Date();
   // The work ends and the break begins at the same instant, so the two never overlap.
   // A second click finds the timer already stopped and gets a 409 before any break is made.
-  const stopped = await stopTimer(entry, now, req.user);
+  const stopped = entry ? await stopTimer(entry, now, req.user) : null;
   const { date, time } = partsInZone(now, await getOrgTimezone(req.user.organizationId));
+  let onBreak;
   try {
-    const onBreak = await TimeBreak.create({ userId: req.user._id, organizationId: req.user.organizationId, date, startTime: time, startedAt: now });
-    res.status(201).json({ break: onBreak, entry: stopped });
+    onBreak = await TimeBreak.create({ userId: req.user._id, organizationId: req.user.organizationId, date, startTime: time, startedAt: now });
   } catch (err) {
     if (err.code === 11000) throw httpError(409, "A break is already running");
     throw err;
   }
+  // A task started in the same instant (from another tab) means both would run: undo the break.
+  if (await TimeEntry.exists({ userId: req.user._id, status: "running" })) {
+    await TimeBreak.deleteOne({ _id: onBreak._id });
+    throw httpError(409, "A task is running. Stop it or try the break again.");
+  }
+  res.status(201).json({ break: onBreak, entry: stopped });
 }));
 
 // Work is not resumed after a break: the person starts a task again.

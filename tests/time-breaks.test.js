@@ -32,11 +32,7 @@ async function backdate(collection, userId, minutes) {
 }
 
 describe("break workflow", () => {
-  test("a break needs a running task, saves the work first and runs alone", async () => {
-    const noWork = await post(w.e1, "/break/start");
-    assert.equal(noWork.status, 400);
-    assert.match(noWork.body.message, /Start a work task/);
-
+  test("a break taken during a task saves the work first and runs alone", async () => {
     const work = await post(w.e1, "/timer/start", { taskName: "Road Axis" });
     assert.equal(work.status, 201, JSON.stringify(work.body));
     await backdate(entries(), w.e1.user._id, 120);
