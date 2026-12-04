@@ -135,11 +135,13 @@ router.get("/invoices", asyncHandler(async (req, res) => {
   if (isObjectId(String(query.studentId ?? ""))) filter.studentId = String(query.studentId);
   if (query.q) {
     const pattern = new RegExp(escapeRegex(String(query.q).slice(0, 100)), "i");
-    filter.$or = [{ studentName: pattern }, { invoiceKey: pattern }, { title: pattern }];
+    // Also by the student's username or student ID, which live on the account, not the invoice.
+    const byAccount = await User.find({ organizationId, role: "student", $or: [{ username: pattern }, { userId: pattern }] }).limit(500).distinct("_id");
+    filter.$or = [{ studentName: pattern }, { invoiceKey: pattern }, { title: pattern }, { studentId: { $in: byAccount } }];
   }
   const { limit, skip } = pageOf(query);
   const [rows, total] = await Promise.all([
-    FeeInvoice.find(filter).sort({ dueDate: 1, createdAt: -1 }).skip(skip).limit(limit).lean(),
+    FeeInvoice.find(filter).populate("studentId", "username userId course joiningDate").sort({ dueDate: 1, createdAt: -1 }).skip(skip).limit(limit).lean(),
     FeeInvoice.countDocuments(filter),
   ]);
   res.json({ invoices: rows.map((row) => fees.withStatus(row, today)), total, pages: Math.ceil(total / limit) });
@@ -180,6 +182,7 @@ router.put("/invoices/:id", adminOnly, asyncHandler(async (req, res) => {
   if (body.dueDate !== undefined) update.dueDate = requiredDate(body.dueDate, "Due date");
   if (body.notes !== undefined) update.notes = optionalText(body.notes, "Notes", 2000);
   if (body.amountMinor !== undefined) update.amountMinor = fees.minorAmount(body.amountMinor, "Amount");
+  if (body.badDebt !== undefined) update.badDebt = body.badDebt === true;
   const id = idParam(req, "Invoice");
   const invoice = await FeeInvoice.findOneAndUpdate(
     { _id: id, organizationId, isActive: true, ...(update.amountMinor ? { paidMinor: { $lte: update.amountMinor } } : {}) },
@@ -239,17 +242,21 @@ function paymentMatch(req) {
   const organizationId = new mongoose.Types.ObjectId(String(req.user.organizationId));
   return { organizationId, ...(from || to ? { date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {}) };
 }
+const signed = { $cond: [{ $eq: ["$kind", "payment"] }, "$amountMinor", { $multiply: ["$amountMinor", -1] }] };
 
 router.get("/report", staffOnly, asyncHandler(async (req, res) => {
   const match = paymentMatch(req);
   const today = await getOrgToday(req.user.organizationId);
   const balance = { $subtract: ["$amountMinor", "$paidMinor"] };
-  const [byMethod, [invoices]] = await Promise.all([
+  const [byMethod, [opening], [invoices]] = await Promise.all([
+    // Collections are real payments. Amounts the student import brought in as already received are
+    // opening balances, reported apart so they don't look like money collected on those dates.
     FeePayment.aggregate([
-      { $match: match },
-      { $group: { _id: "$method", netMinor: { $sum: { $cond: [{ $eq: ["$kind", "payment"] }, "$amountMinor", { $multiply: ["$amountMinor", -1] }] } } } },
+      { $match: { ...match, imported: { $ne: true } } },
+      { $group: { _id: "$method", netMinor: { $sum: signed } } },
       { $sort: { netMinor: -1 } },
     ]),
+    FeePayment.aggregate([{ $match: { ...match, imported: true } }, { $group: { _id: null, netMinor: { $sum: signed } } }]),
     FeeInvoice.aggregate([
       { $match: { organizationId: match.organizationId, isActive: true } },
       {
@@ -258,8 +265,9 @@ router.get("/report", staffOnly, asyncHandler(async (req, res) => {
           count: { $sum: 1 },
           billedMinor: { $sum: "$amountMinor" },
           outstandingMinor: { $sum: balance },
-          overdueMinor: { $sum: { $cond: [{ $lt: ["$dueDate", today] }, balance, 0] } },
-          overdueCount: { $sum: { $cond: [{ $and: [{ $lt: ["$dueDate", today] }, { $gt: [balance, 0] }] }, 1, 0] } },
+          overdueMinor: { $sum: { $cond: [{ $and: [{ $lt: ["$dueDate", today] }, { $ne: ["$badDebt", true] }] }, balance, 0] } },
+          overdueCount: { $sum: { $cond: [{ $and: [{ $lt: ["$dueDate", today] }, { $gt: [balance, 0] }, { $ne: ["$badDebt", true] }] }, 1, 0] } },
+          badDebtMinor: { $sum: { $cond: [{ $eq: ["$badDebt", true] }, balance, 0] } },
         },
       },
     ]),
@@ -272,6 +280,8 @@ router.get("/report", staffOnly, asyncHandler(async (req, res) => {
     outstandingMinor: invoices?.outstandingMinor || 0,
     overdueMinor: invoices?.overdueMinor || 0,
     overdueCount: invoices?.overdueCount || 0,
+    badDebtMinor: invoices?.badDebtMinor || 0,
+    importedMinor: opening?.netMinor || 0,
   });
 }));
 
@@ -281,7 +291,7 @@ router.get("/report/export", staffOnly, asyncHandler(async (req, res) => {
     .sort({ date: 1, createdAt: 1 }).limit(MAX_EXPORT).lean();
   const head = ["Receipt", "Date", "Student", "Invoice", "Fee", "Method", "Reference", "Received", "Reversed", "Recorded by"];
   sendCsv(res, "fee-collection.csv", [head, ...rows.map((p) => [
-    p.receiptKey, p.date, p.invoiceId?.studentName, p.invoiceId?.invoiceKey, p.invoiceId?.title, p.method, p.reference,
+    p.receiptKey, p.date, p.invoiceId?.studentName, p.invoiceId?.invoiceKey, p.invoiceId?.title, p.method, p.imported ? `${p.reference} (opening balance)` : p.reference,
     p.kind === "payment" ? fees.formatMinor(p.amountMinor) : "",
     p.kind === "reversal" ? fees.formatMinor(p.amountMinor) : "",
     personName(p.recordedBy),

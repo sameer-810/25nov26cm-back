@@ -14,6 +14,7 @@ const PROFILE_FIELDS = {
   emergencyContactName: { label: "Emergency contact name", max: 120 },
   emergencyContactPhone: { label: "Emergency contact phone", max: 40 },
   joiningDate: { label: "Joining date", date: true },
+  course: { label: "Course", max: 150 },
   employmentType: { label: "Employment type", choice: true },
 };
 

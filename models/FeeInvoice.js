@@ -19,6 +19,13 @@ const feeInvoiceSchema = new mongoose.Schema(
     notes: { type: String, default: "", maxlength: 2000 },
     createdBy: { type: ObjectId, ref: "User", required: true },
     isActive: { type: Boolean, default: true },
+    // Made by the student import: the sheet's own status word is kept as written ("Completed",
+    // "Bad debts"), and problems found in the sheet's numbers are listed for review.
+    imported: { type: Boolean, default: false },
+    sourceStatus: { type: String, default: "" },
+    // Written off by the academy: shown as Bad debt, not Overdue, while a balance remains.
+    badDebt: { type: Boolean, default: false },
+    reviewNotes: { type: [String], default: [] },
   },
   { timestamps: true }
 );

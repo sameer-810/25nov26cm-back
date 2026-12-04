@@ -2,7 +2,9 @@ const crypto = require("crypto");
 const User = require("../models/User");
 const FeeInvoice = require("../models/FeeInvoice");
 const FeePayment = require("../models/FeePayment");
+const StudentImport = require("../models/StudentImport");
 const { createMember } = require("./members");
+const { validatePassword } = require("./passwordValidator");
 const { findAcrossDatabases } = require("./tenancy");
 const { normalizeEmail, isValidEmail, httpError } = require("./identity");
 const { isValidDateString } = require("./dates");
@@ -15,54 +17,54 @@ const MAX_IMPORT = 500;
 // so the admin can replace it later without anything being sent to a stranger.
 const PLACEHOLDER_DOMAIN = "students.invalid";
 const NO_EDUCATION = "Not provided";
+const MAX_EXTRA = 30;
 
 const cell = (value) => String(value ?? "").trim();
 const digits = (value) => cell(value).replace(/\D/g, "");
+const isPlaceholderEmail = (email) => String(email || "").endsWith(`@${PLACEHOLDER_DOMAIN}`);
 
-// "₹ 25,000", "Rs.25000.50", "25000" → paise. Empty is 0.
+// "₹ 25,000", "Rs.25000.50", "25000" → paise. Empty is null.
 function paise(value, label) {
   const raw = cell(value).replace(/rs\.?|inr|₹|,|\s/gi, "");
-  if (!raw) return 0;
+  if (!raw) return null;
   const amount = Number(raw);
   if (!Number.isFinite(amount) || amount < 0) throw httpError(400, `${label} "${cell(value)}" is not an amount`);
   return Math.round(amount * 100);
 }
 
-// The sheet's Payment Status, as the invoice will work it out. Blank is not checked.
-const STATUS_WORDS = { paid: "paid", "fully paid": "paid", partial: "partial", "partially paid": "partial", unpaid: "unpaid", pending: "unpaid", due: "unpaid", "not paid": "unpaid", overdue: "overdue" };
+// The sheet's status word, normalised. The word itself is kept on the invoice as written.
+// Spelling slips seen in real sheets ("competed", "Bed Debts") are read as what they mean.
+const STATUS_WORDS = {
+  paid: "paid", "fully paid": "paid", completed: "paid", complete: "paid", competed: "paid", done: "paid", cleared: "paid",
+  partial: "partial", "partially paid": "partial",
+  unpaid: "unpaid", pending: "unpaid", due: "unpaid", "not paid": "unpaid",
+  overdue: "overdue",
+  "bad debts": "bad_debt", "bad debt": "bad_debt", "bed debts": "bad_debt", "bed debt": "bad_debt", "bad dept": "bad_debt", "written off": "bad_debt",
+};
+const STATUS_NAMES = { paid: "Paid", partial: "Partial", unpaid: "Unpaid", overdue: "Overdue", bad_debt: "Bad debt" };
+const statusOf = (word) => STATUS_WORDS[word.toLowerCase().replace(/\s+/g, " ")] || "";
 
-function paymentStatus(value) {
-  const raw = cell(value);
-  if (!raw) return "";
-  const status = STATUS_WORDS[raw.toLowerCase().replace(/s+/g, " ")];
-  if (!status) throw httpError(400, `Payment status "${raw}" must be Paid, Partial, Unpaid or Overdue`);
-  return status;
-}
-
-// Checks the status against the amounts and due date, so the invoice shows the status the sheet says.
-function assertStatusMatches(status, { total, received, dueDate, today }) {
-  if (!status) return;
-  const balance = total - received;
-  const problem = !total ? "there are no Total fees"
-    : status === "paid" && balance ? `the balance is ${fees.formatMinor(balance)}`
-      : status === "partial" && (!received || !balance) ? (received ? "nothing is left to pay" : "nothing was received")
-        : status === "unpaid" && received ? `${fees.formatMinor(received)} was received`
-          : status === "overdue" && !balance ? "nothing is left to pay"
-            : status === "overdue" && dueDate >= today ? `the balance is due on ${dueDate}, not before today (add a Due date column)`
-              : (status === "partial" || status === "unpaid") && dueDate < today ? `the balance was due on ${dueDate}, so it is Overdue (add a later Due date or mark it Overdue)`
-                : "";
-  if (problem) throw httpError(400, `Payment status says ${status[0].toUpperCase()}${status.slice(1)} but ${problem}`);
-}
-
-// YYYY-MM-DD, or day first as Indian sheets write it: 5/1/2026, 05-01-2026, 05.01.26.
-function isoDate(value, label = "Joining date") {
+// YYYY-MM-DD, an ISO date, an Excel day number, or d/m/y or m/d/y. When both orders work
+// (5/1/2026), it is read day first, as Indian sheets write it, and a warning says so.
+function parseDate(value, label, warn) {
   const raw = cell(value);
   if (!raw) return "";
   if (isValidDateString(raw)) return raw;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw) && isValidDateString(raw.slice(0, 10))) return raw.slice(0, 10);
+  if (/^\d{5}(\.\d+)?$/.test(raw)) return new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(raw)) * 86400000).toISOString().slice(0, 10);
   const m = raw.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
-  const date = m && `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-  if (!date || !isValidDateString(date)) throw httpError(400, `${label} "${raw}" must be a date like 2026-01-05 or 05/01/2026`);
-  return date;
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+    const [day, month] = a > 12 || b <= 12 ? [a, b] : [b, a];
+    const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    if (isValidDateString(date)) {
+      if (a <= 12 && b <= 12 && a !== b) warn(`${label} "${raw}" could be either order: read as day/month (${date})`);
+      return date;
+    }
+  }
+  warn(`${label} "${raw}" isn't a date, so it was left empty`);
+  return "";
 }
 
 function splitName(name) {
@@ -71,6 +73,7 @@ function splitName(name) {
 }
 
 // name.surname plus the phone's last four digits, with a random ending if that is taken.
+// Only for sheets with no Username column.
 async function usernameFor(name, phone, taken) {
   const base = `${name.toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "").slice(0, 30) || "student"}${digits(phone).slice(-4)}`;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -80,91 +83,253 @@ async function usernameFor(name, phone, taken) {
   throw httpError(409, "Couldn't find a free username, add one by hand");
 }
 
-// Rows arrive mapped by the browser: { userId, name, phone, email, education, location, course, totalFees,
-// received, balance, joiningDate, dueDate, paymentStatus }. Each becomes a student through createMember,
-// plus a fee invoice for the total with what was received recorded as one payment, all in one
-// transaction. Payment status isn't stored: it is checked against the amounts, and the invoice works it out
-// from them, so it follows every later payment.
-async function importStudents({ user, rows, dryRun = false }) {
+// The fee record the row describes, or the reason there is none. Problems with the sheet's numbers
+// never block the student and never change the sheet's amounts: they are listed for review.
+function feePlan(row, warn) {
+  const notes = [];
+  let total; let received; let balance;
+  try {
+    total = paise(row.totalFees, "Total fees");
+    received = paise(row.received, "Total received") ?? 0;
+    balance = paise(row.balance, "Balance");
+  } catch (err) {
+    warn(`${err.message}, so no fee record was made`);
+    return null;
+  }
+  const word = cell(row.paymentStatus);
+  const status = word ? statusOf(word) : "";
+  if (word && !status) warn(`Payment status "${word}" isn't one the app knows; it is kept as written`);
+  if (!total) {
+    if (received || word) warn("No Total fees, so no fee record was made");
+    return null;
+  }
+  if (received > total) {
+    warn(`Total received ${fees.formatMinor(received)} is more than Total fees ${fees.formatMinor(total)}, so no fee record was made`);
+    return null;
+  }
+  const due = total - received;
+  if (balance !== null && balance !== due) notes.push(`Sheet balance ${fees.formatMinor(balance)} isn't Total fees minus Total received (${fees.formatMinor(due)})`);
+  if (status === "paid" && due) notes.push(`Status "${word}" but ${fees.formatMinor(due)} is still due`);
+  if (["unpaid", "partial", "overdue", "bad_debt"].includes(status) && !due) notes.push(`Status "${word}" but nothing is due`);
+  // "Pending" in academy sheets means money is still owed, often after a part payment; only a literal
+  // Unpaid contradicts a received amount.
+  if (["unpaid", "not paid"].includes(word.toLowerCase()) && received) notes.push(`Status "${word}" but ${fees.formatMinor(received)} was received`);
+  return { total, received, status, sourceStatus: word, badDebt: status === "bad_debt" && due > 0, notes };
+}
+
+// Notes the status against the due date, once it is known, and reports every note as a warning.
+function checkDue(plan, dueDate, today, warn) {
+  if (!plan) return;
+  const due = plan.total - plan.received;
+  if (plan.status === "overdue" && due && dueDate >= today) plan.notes.push(`Status "${plan.sourceStatus}" but the balance is due on ${dueDate}, not before today`);
+  if (["partial", "unpaid"].includes(plan.status) && due && dueDate < today) plan.notes.push(`Status "${plan.sourceStatus}" but the balance was due on ${dueDate}, so it shows as Overdue`);
+  plan.notes.forEach(warn);
+}
+
+// The balance falls due on the Due date column, or else on the joining date. Without a Due date,
+// a balance from before today is due today, so the import alone never makes it Overdue, unless the
+// sheet itself says Overdue.
+const dueDateOf = (given, joined, today, status) => given || (joined && (joined >= today || status === "overdue") ? joined : today);
+
+async function createInvoice({ organizationId, student, name, course, plan, joined, dueDate, today, actorId, session }) {
+  const [invoice] = await FeeInvoice.create([{
+    organizationId, studentId: student._id, studentName: name, createdBy: actorId,
+    invoiceKey: fees.formatInvoiceKey(await reserveNumbers(organizationId, "invoice")),
+    title: (course ? `${course} fees` : "Course fees").slice(0, 150), amountMinor: plan.total, dueDate,
+    paidMinor: plan.received, receiptCount: plan.received ? 1 : 0, notes: "Imported from Excel",
+    imported: true, sourceStatus: plan.sourceStatus, badDebt: plan.badDebt, reviewNotes: plan.notes,
+  }], { session });
+  if (plan.received) {
+    // The sheet gives one total received, not the payments behind it: it is kept as one opening
+    // balance, dated the joining date (or the import date when there is none), marked as imported.
+    await FeePayment.create([{
+      organizationId, invoiceId: invoice._id, studentId: student._id, receiptKey: `${invoice.invoiceKey}-R1`,
+      amountMinor: plan.received, date: joined && joined <= today ? joined : today, method: "other", imported: true,
+      reference: "Excel import", notes: "Total received before the import (opening balance, not a recorded payment)", recordedBy: actorId,
+    }], { session });
+  }
+}
+
+// A student imported without a name carries their username as first name and "-" as last name.
+const nameMissing = (person) => person.lastName === "-" && String(person.firstName || "").toLowerCase() === String(person.username || "").toLowerCase();
+
+// The details a student sheet normally carries. A row missing one of them counts as an incomplete
+// profile in the import report; email and education, which sheets rarely have, are listed but not counted.
+const SHEET_DETAILS = ["Full name", "Contact", "Course", "Joining date"];
+const noteMissing = (report, line, label, missing) => {
+  if (!missing.length) return;
+  report.incompleteRows.push({ row: line, name: label, missing });
+  if (missing.some((m) => SHEET_DETAILS.includes(m))) report.incomplete += 1;
+};
+
+// Which details a profile still lacks, for the import report and the profile.
+function missingDetails(person) {
+  const missing = [];
+  if (nameMissing(person)) missing.push("Full name");
+  if (!person.phone && !person.studentWhatsapp) missing.push("Contact");
+  if (!person.email || isPlaceholderEmail(person.email)) missing.push("Email");
+  if (!person.course) missing.push("Course");
+  if (!person.joiningDate) missing.push("Joining date");
+  if (!person.education || person.education === NO_EDUCATION) missing.push("Current education");
+  return missing;
+}
+
+// Rows arrive mapped by the browser: { row, username, password, name, phone, whatsapp, email, education,
+// location, course, totalFees, received, balance, joiningDate, dueDate, paymentStatus, userId, extra }.
+// A row is blocked only when nothing reliable identifies the student (no username and no name) or its
+// username belongs to someone else. Anything else wrong is a warning: the rest of the row is imported,
+// bad values are left empty, and the warning is kept with the student (StudentImport).
+// A username already on a student of this organization updates that student instead: non-empty cells
+// fill in their profile, the password is never touched, and fees are never billed twice.
+// With strict, rows that have warnings are held back instead.
+async function importStudents({ user, rows, dryRun = false, strict = false, fileName = "" }) {
   if (!Array.isArray(rows) || !rows.length) throw httpError(400, "No rows to import");
   if (rows.length > MAX_IMPORT) throw httpError(400, `Import up to ${MAX_IMPORT} rows at a time`);
   const { organizationId } = user;
   const today = await getOrgToday(organizationId);
+  const seenUsernames = new Map();
   const seenPhones = new Map();
-  const seenIds = new Map();
-  const usernames = new Set();
-  const report = { total: rows.length, valid: 0, created: 0, invoices: 0, duplicates: [], failed: [] };
+  const generated = new Set();
+  const report = {
+    total: rows.length, valid: 0, created: 0, updated: 0, unchanged: 0, invoices: 0, incomplete: 0,
+    warnings: [], incompleteRows: [], discrepancies: 0, duplicates: [], failed: [],
+  };
 
   for (const [index, row] of rows.entries()) {
-    const line = index + 2; // spreadsheet row number, after the header row
+    const line = Number(row.row) || index + 2;
     const name = cell(row.name).replace(/\s+/g, " ");
+    const rawUsername = cell(row.username);
+    const label = name || rawUsername;
+    const messages = [];
+    const warn = (message) => messages.push(message);
     try {
-      const phone = cell(row.phone);
-      if (!name || !phone) throw httpError(400, `Missing ${[!name && "Name", !phone && "Contact"].filter(Boolean).join(", ")}`);
-      if (digits(phone).length < 7) throw httpError(400, `Contact "${phone}" is not a phone number`);
-      const email = cell(row.email) ? normalizeEmail(row.email) : "";
-      if (email && !isValidEmail(email)) throw httpError(400, `Email "${cell(row.email)}" is not valid`);
+      if (!rawUsername && !name) throw httpError(400, "No username and no name: nothing identifies this student");
+      if (rawUsername && (/\s/.test(rawUsername) || rawUsername.length > 64)) throw httpError(400, `Username "${rawUsername}" can't have spaces or be longer than 64 characters`);
+      let username = rawUsername.toLowerCase();
+      if (username && seenUsernames.has(username)) { report.duplicates.push({ row: line, name: label, reason: `Same username as row ${seenUsernames.get(username)}` }); continue; }
+      if (username) seenUsernames.set(username, line);
 
-      const total = paise(row.totalFees, "Total fees");
-      const received = paise(row.received, "Total received");
-      if (received > total) throw httpError(400, "Total received is more than total fees");
-      if (cell(row.balance) && paise(row.balance, "Balance") !== total - received) {
-        throw httpError(400, `Balance ${cell(row.balance)} isn't total fees minus total received (${fees.formatMinor(total - received)})`);
+      const phone = cell(row.phone).slice(0, 40);
+      if (phone && digits(phone).length < 7) warn(`Contact "${phone}" doesn't look like a phone number; kept as written`);
+      // No username column: the old sheet shape. The contact is then what tells students apart.
+      if (!username && phone) {
+        if (seenPhones.has(digits(phone))) { report.duplicates.push({ row: line, name: label, reason: `Same contact as row ${seenPhones.get(digits(phone))}` }); continue; }
+        seenPhones.set(digits(phone), line);
+        if (await User.exists({ organizationId, role: "student", phone })) { report.duplicates.push({ row: line, name: label, reason: `A student with contact ${phone} already exists` }); continue; }
       }
-      const joined = isoDate(row.joiningDate) || today;
-      const status = paymentStatus(row.paymentStatus);
-      // The balance falls due on the Due date column, or else on the joining date. A Partial or Unpaid row
-      // without a Due date that joined earlier is due today, so it isn't shown as Overdue on import.
-      const dueDate = isoDate(row.dueDate, "Due date") || ((status === "partial" || status === "unpaid") && joined < today ? today : joined);
-      assertStatusMatches(status, { total, received, dueDate, today });
 
-      const userId = cell(row.userId);
-      if (userId && seenIds.has(userId)) { report.duplicates.push({ row: line, name, reason: `Same User ID as row ${seenIds.get(userId)}` }); continue; }
-      const key = digits(phone);
-      if (seenPhones.has(key)) { report.duplicates.push({ row: line, name, reason: `Same contact as row ${seenPhones.get(key)}` }); continue; }
-      seenPhones.set(key, line);
-      if (userId) seenIds.set(userId, line);
-      if (await User.exists({ organizationId, role: "student", phone })) { report.duplicates.push({ row: line, name, reason: `A student with contact ${phone} already exists` }); continue; }
+      let existing = null;
+      if (username) {
+        const [hit] = await findAcrossDatabases("User", { username }, "_id organizationId role");
+        if (hit) {
+          if (String(hit.doc.organizationId) !== String(organizationId) || hit.doc.role !== "student") throw httpError(409, `Username "${rawUsername}" belongs to another account`);
+          existing = await User.findById(hit.doc._id);
+        }
+      }
 
-      const username = await usernameFor(name, phone, usernames);
-      usernames.add(username);
-      const input = {
-        role: "student", username, email: email || `${username}@${PLACEHOLDER_DOMAIN}`, ...splitName(name),
-        phone, studentWhatsapp: phone, education: cell(row.education) || NO_EDUCATION, location: row.location,
+      let email = "";
+      if (cell(row.email)) {
+        const wanted = normalizeEmail(row.email);
+        if (!isValidEmail(wanted)) warn(`Email "${cell(row.email)}" isn't valid, so it was left empty`);
+        else if ((await findAcrossDatabases("User", { email: wanted, ...(existing ? { _id: { $ne: existing._id } } : {}) }, "_id", { collation: { locale: "en", strength: 2 } })).length) {
+          warn(`Email ${wanted} is already used by another account, so it was left empty`);
+        } else email = wanted;
+      }
+      const joined = parseDate(row.joiningDate, "Joining date", warn);
+      const givenDue = parseDate(row.dueDate, "Due date", warn);
+      const plan = feePlan(row, warn);
+      const dueDate = dueDateOf(givenDue, joined, today, plan?.status);
+      checkDue(plan, dueDate, today, warn);
+      const course = cell(row.course).slice(0, 150);
+      const fields = {
+        phone, studentWhatsapp: cell(row.whatsapp).slice(0, 40), location: cell(row.location), course, joiningDate: joined,
+        education: cell(row.education),
       };
-      if (dryRun) {
-        await createMember(user.role, organizationId, input, { dryRun, userId });
-        report.valid += 1;
+
+      let password;
+      if (!existing) {
+        const raw = cell(row.password).replace(/^mailto:/i, "");
+        if (!raw) warn("No password: use Reset Password on Members to give a sign-in");
+        else {
+          const errors = await validatePassword(raw, organizationId);
+          if (errors.length) warn(`The password doesn't meet the password rules (${errors.join(", ")}): use Reset Password on Members`);
+          else password = raw;
+        }
+      }
+      if (!name && !existing) warn("No name: the username is shown until a name is added");
+
+      if (strict && messages.length) {
+        report.failed.push({ row: line, name: label, message: `Held back (warnings): ${messages.join("; ")}` });
         continue;
       }
 
-      await fees.inTransaction(async (session) => {
-        const { user: student } = await createMember(user.role, organizationId, input, { session, userId });
-        if (!total) return;
-        const course = cell(row.course);
-        const [invoice] = await FeeInvoice.create([{
-          organizationId, studentId: student._id, studentName: name, createdBy: user._id,
-          invoiceKey: fees.formatInvoiceKey(await reserveNumbers(organizationId, "invoice")),
-          title: (course ? `${course} fees` : "Course fees").slice(0, 150), amountMinor: total, dueDate,
-          paidMinor: received, receiptCount: received ? 1 : 0, notes: "Imported from Excel",
-        }], { session });
-        if (received) {
-          await FeePayment.create([{
-            organizationId, invoiceId: invoice._id, studentId: student._id, receiptKey: `${invoice.invoiceKey}-R1`,
-            amountMinor: received, date: joined > today ? today : joined, method: "other",
-            reference: "Excel import", notes: "Fees received before the import", recordedBy: user._id,
-          }], { session });
+      const original = Object.fromEntries(Object.entries(row).filter(([k, v]) => !["password", "extra", "row"].includes(k) && cell(v)).map(([k, v]) => [k, cell(v)]));
+      const extra = Object.fromEntries(Object.entries(row.extra && typeof row.extra === "object" ? row.extra : {}).filter(([, v]) => cell(v)).slice(0, MAX_EXTRA).map(([k, v]) => [String(k).slice(0, 80), cell(v).slice(0, 500)]));
+      const record = { fileName: cell(fileName).slice(0, 200), row: line, original, extra, warnings: messages };
+
+      if (existing) {
+        const changes = {};
+        for (const [key, value] of Object.entries(fields)) if (value && value !== (existing[key] || "")) changes[key] = value;
+        if (email && email !== existing.email) changes.email = email;
+        if (name) {
+          const split = splitName(name);
+          if (split.firstName !== existing.firstName || split.lastName !== existing.lastName) Object.assign(changes, split);
         }
-        report.invoices += 1;
-      });
+        const changed = !!Object.keys(changes).length;
+        const billed = await FeeInvoice.findOne({ organizationId, studentId: existing._id, imported: true, isActive: true }).select("amountMinor paidMinor").lean();
+        if (billed && plan && (billed.amountMinor !== plan.total || billed.paidMinor !== plan.received)) {
+          warn(`The sheet's fees (${fees.formatMinor(plan.total)} total, ${fees.formatMinor(plan.received)} received) differ from the fee record (${fees.formatMinor(billed.amountMinor)}, ${fees.formatMinor(billed.paidMinor)}); change it in Fees if the sheet is right`);
+        }
+        if (!dryRun) {
+          await fees.inTransaction(async (session) => {
+            if (Object.keys(changes).length) await User.updateOne({ _id: existing._id }, { $set: changes }, { session });
+            if (changes.firstName) await FeeInvoice.updateMany({ organizationId, studentId: existing._id }, { $set: { studentName: `${changes.firstName} ${changes.lastName}`.replace(/ -$/, "") } }, { session });
+            if (!billed && plan) {
+              await createInvoice({ organizationId, student: existing, name: name || `${existing.firstName} ${existing.lastName}`.replace(/ -$/, ""), course, plan, joined, dueDate, today, actorId: user._id, session });
+              report.invoices += 1;
+            }
+            await StudentImport.updateOne(
+              { organizationId, studentId: existing._id },
+              { $set: { ...record, importedBy: user._id }, $inc: { timesImported: 1 } },
+              { upsert: true, session },
+            );
+          });
+        }
+        if (changed || (!billed && plan)) report.updated += 1;
+        else report.unchanged += 1;
+        noteMissing(report, line, label, missingDetails({ ...existing.toObject(), ...changes }));
+      } else {
+        if (!username) username = await usernameFor(name, phone, generated);
+        generated.add(username);
+        const input = {
+          role: "student", username, email: email || `${username}@${PLACEHOLDER_DOMAIN}`,
+          ...(name ? splitName(name) : { firstName: rawUsername, lastName: "-" }),
+          phone, studentWhatsapp: fields.studentWhatsapp, education: fields.education || NO_EDUCATION, location: fields.location,
+          ...(password ? { password } : {}), mustChangePassword: true,
+        };
+        const userId = cell(row.userId);
+        if (dryRun) await createMember(user.role, organizationId, input, { dryRun, userId });
+        else {
+          await fees.inTransaction(async (session) => {
+            const { user: student } = await createMember(user.role, organizationId, input, { session, userId });
+            if (course || joined) await User.updateOne({ _id: student._id }, { $set: { course, joiningDate: joined } }, { session });
+            if (plan) await createInvoice({ organizationId, student, name: name || rawUsername, course, plan, joined, dueDate, today, actorId: user._id, session });
+            await StudentImport.create([{ organizationId, studentId: student._id, importedBy: user._id, ...record }], { session });
+          });
+          report.created += 1;
+          if (plan) report.invoices += 1;
+        }
+        noteMissing(report, line, label, missingDetails({ ...fields, ...input }));
+      }
       report.valid += 1;
-      report.created += 1;
+      if (plan?.notes.length) report.discrepancies += 1;
+      if (messages.length) report.warnings.push({ row: line, name: label, messages });
     } catch (err) {
       if (!err.statusCode && !err.status) throw err;
-      report.failed.push({ row: line, name, message: err.message });
+      report.failed.push({ row: line, name: label, message: err.message });
     }
   }
   return report;
 }
 
-module.exports = { importStudents, MAX_IMPORT, paise, isoDate };
+module.exports = { importStudents, missingDetails, nameMissing, isPlaceholderEmail, MAX_IMPORT, paise, parseDate, PLACEHOLDER_DOMAIN };

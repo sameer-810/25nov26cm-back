@@ -12,7 +12,8 @@ const { withStatus, invoiceDetail, receiptDetail } = require("./fees");
 async function studentInvoices(organizationId, studentId) {
   const today = await getOrgToday(organizationId);
   const rows = await FeeInvoice.find({ organizationId, studentId, isActive: true }).sort({ dueDate: -1 }).limit(200).lean();
-  return rows.map((row) => withStatus(row, today));
+  // The import's review notes are for staff, not the student.
+  return rows.map(({ reviewNotes: _staffOnly, ...row }) => withStatus(row, today));
 }
 
 const studentInvoice = (organizationId, studentId, invoiceId) => invoiceDetail(organizationId, invoiceId, { studentId });

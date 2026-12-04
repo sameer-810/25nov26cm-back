@@ -18,6 +18,28 @@ const { getOrgToday } = require("./orgTime");
 
 const Leave = require("../models/Leave");
 const { PROFILE_FIELDS: DETAIL_FIELDS } = require("./profileFields");
+const Batch = require("../models/Batch");
+const StudentImport = require("../models/StudentImport");
+const { missingDetails, isPlaceholderEmail } = require("./studentImport");
+
+const STUDENT_DETAILS = ["Full name", "Contact", "Email", "Course", "Joining date", "Current education"];
+
+// A student's academic details, which details are still missing, and, for admins, what the student
+// import read for them (original cells, columns it had no field for, warnings). Passwords never.
+async function studentSection(member, admin) {
+  const [batches, imported] = await Promise.all([
+    Batch.find({ organizationId: member.organizationId?._id || member.organizationId, students: member._id, isActive: { $ne: false } })
+      .select("batchName status courseId").populate("courseId", "title").sort({ createdAt: -1 }).limit(50).lean(),
+    admin ? StudentImport.findOne({ studentId: member._id }).select("fileName row original extra warnings timesImported createdAt updatedAt").lean() : null,
+  ]);
+  const missing = missingDetails(member);
+  return {
+    batches: batches.map((b) => ({ _id: b._id, batchName: b.batchName, course: b.courseId?.title || "", status: b.status || "" })),
+    missing,
+    completion: Math.round(((STUDENT_DETAILS.length - missing.length) / STUDENT_DETAILS.length) * 100),
+    import: imported || null,
+  };
+}
 
 const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles userId photoUrl isActive createdAt organizationId managerId assignedTeacher "
   + `departmentId position education location studentWhatsapp parentWhatsapp biometricId ${Object.keys(DETAIL_FIELDS).join(" ")}`;
@@ -154,6 +176,11 @@ async function memberProfile(viewer, memberId, { from = "", to = "" } = {}) {
   const self = String(member._id) === String(viewer._id);
   const admin = viewer.role === "org_admin";
   const sections = {};
+  if (member.role === "student") {
+    sections.student = await studentSection(member, admin);
+    // The import's stand-in address for students without one isn't a real email: show none.
+    if (isPlaceholderEmail(member.email)) member.email = "";
+  }
   const staffMember = ["manager", "teacher", "employee", "member", "org_admin"].includes(member.role);
 
   if (on("timeTracking") && (admin || self || can(viewer, "teamTimeTracking") || viewer.role === "manager")) {

@@ -21,6 +21,8 @@ const feePaymentSchema = new mongoose.Schema(
     reference: { type: String, trim: true, default: "", maxlength: 120 },
     notes: { type: String, default: "", maxlength: 2000 },
     recordedBy: { type: ObjectId, ref: "User", required: true },
+    // The amount the import sheet says was already received: an opening balance, not a collection.
+    imported: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

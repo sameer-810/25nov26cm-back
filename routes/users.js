@@ -2,6 +2,7 @@ const express = require("express");
 const User = require("../models/User");
 const Organization = require("../models/Organization");
 const AttendancePolicy = require("../models/AttendancePolicy");
+const FeeInvoice = require("../models/FeeInvoice");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { validatePassword } = require("../utils/passwordValidator");
@@ -120,12 +121,13 @@ router.post("/import", ...roleMiddleware("org_admin"), asyncHandler(async (req, 
   res.status(dryRun ? 200 : 201).json(report);
 }));
 
-// Student sheet import (name, contact, fees), admin only. utils/studentImport.js creates each
-// student with a fee invoice and the payment already received. Body: { rows, dryRun }.
+// Student sheet import, admin only. utils/studentImport.js creates each student (or updates one already
+// imported) with a fee invoice and the amount already received. Body: { rows, dryRun, strict, fileName };
+// strict holds back rows with warnings instead of importing what they have.
 router.post("/import-students", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
   const dryRun = req.body.dryRun === true;
-  const report = await importStudents({ user: req.user, rows: req.body.rows, dryRun });
-  if (!dryRun) await logActivity(req.user._id, req.user.organizationId, "students_imported", `${report.created} of ${report.total} rows imported, ${report.invoices} fee invoices`, req.ip);
+  const report = await importStudents({ user: req.user, rows: req.body.rows, dryRun, strict: req.body.strict === true, fileName: req.body.fileName });
+  if (!dryRun) await logActivity(req.user._id, req.user.organizationId, "students_imported", `${report.created} added, ${report.updated} updated of ${report.total} rows, ${report.invoices} fee invoices, ${report.failed.length} blocked`, req.ip);
   res.status(dryRun ? 200 : 201).json(report);
 }));
 
@@ -285,6 +287,10 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
   }
   if (update.isActive === false) target.tokenVersion = (target.tokenVersion || 0) + 1;
   await target.save();
+  // Fee invoices carry the student's name; keep them in step with the profile.
+  if (target.role === "student" && (profileChanged.includes("firstName") || profileChanged.includes("lastName"))) {
+    await FeeInvoice.updateMany({ organizationId: targetOrgId, studentId: target._id }, { $set: { studentName: `${target.firstName} ${target.lastName}`.replace(/ -$/, "") } });
+  }
   if (target.biometricId) await requeueBiometricId(targetOrgId, target.biometricId);
   if (accessChange) await logActivity(req.user._id, targetOrgId, "permissions_updated", `${target.username}: ${accessChange}`.slice(0, 500), req.ip);
   if (profileChanged.length) await logActivity(req.user._id, targetOrgId, "profile_updated", `${target.username}: ${profileChanged.join(", ")}`.slice(0, 500), req.ip);

@@ -30,7 +30,7 @@ after(async () => {
   if (server) await server.stop();
 });
 
-test("Payment status must agree with the amounts and due date", async () => {
+test("a Payment status that disagrees with the amounts or due date is imported as written and flagged", async () => {
   const row = (name, phone, fields) => ({ name, phone, totalFees: "10000", ...fields });
   const rows = [
     row("Paid Ok", "9100000001", { received: "10000", paymentStatus: "Paid" }),
@@ -44,9 +44,16 @@ test("Payment status must agree with the amounts and due date", async () => {
     row("Odd Word", "9100000009", { received: "100", paymentStatus: "Half" }),
   ];
   const preview = await ok(api.post("/api/users/import-students", { token: w.adminA, body: { rows, dryRun: true } }));
-  assert.equal(preview.valid, 4, JSON.stringify(preview.failed));
-  assert.deepEqual(preview.failed.map((f) => f.row), [6, 7, 8, 9, 10]);
-  assert.match(preview.failed[0].message, /says Paid but the balance is 1000\.00/);
+  assert.equal(preview.valid, 9, JSON.stringify(preview.failed));
+  assert.deepEqual(preview.failed, [], "a status problem never blocks the student");
+  // This sheet has no password column, so every row also says to reset the password; that's not checked here.
+  const flagged = Object.fromEntries(preview.warnings.map((x) => [x.row, x.messages.filter((m) => !/No password/.test(m)).join(" ")]).filter(([, m]) => m));
+  assert.deepEqual(Object.keys(flagged).map(Number), [6, 7, 8, 9, 10]);
+  assert.match(flagged[6], /Status "Paid" but 1000\.00 is still due/);
+  assert.match(flagged[7], /Status "Unpaid" but 100\.00 was received/);
+  assert.match(flagged[8], /due on 2099-01-01, not before today/);
+  assert.match(flagged[9], /due on 2026-02-01, so it shows as Overdue/);
+  assert.match(flagged[10], /"Half" isn't one the app knows/);
 
   await ok(api.post("/api/users/import-students", { token: w.adminA, body: { rows: rows.slice(0, 4) } }), 201);
   const users = (await api.get("/api/users", { token: w.adminA })).body;

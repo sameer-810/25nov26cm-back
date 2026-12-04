@@ -5,7 +5,7 @@ const { httpError } = require("../identity");
 const { getOrgToday } = require("../orgTime");
 const { optionalText, oneOf, reserveNumbers } = require("./access");
 
-const INVOICE_STATUSES = ["pending", "partial", "paid", "overdue"];
+const INVOICE_STATUSES = ["pending", "partial", "paid", "overdue", "bad_debt"];
 const MAX_MINOR = 1e12;
 
 function minorAmount(value, label) {
@@ -17,6 +17,7 @@ const formatMinor = (minor) => `${Math.floor(minor / 100)}.${String(minor % 100)
 
 function invoiceStatus(invoice, today) {
   if (invoice.paidMinor >= invoice.amountMinor) return "paid";
+  if (invoice.badDebt) return "bad_debt";
   if (invoice.dueDate < today) return "overdue";
   return invoice.paidMinor > 0 ? "partial" : "pending";
 }
@@ -25,8 +26,9 @@ const withStatus = (invoice, today) => ({ ...invoice, status: invoiceStatus(invo
 
 // invoiceStatus as a database filter, so lists can filter and page on it.
 function statusFilter(status, today) {
-  const unpaid = { $expr: { $lt: ["$paidMinor", "$amountMinor"] } };
+  const unpaid = { $expr: { $lt: ["$paidMinor", "$amountMinor"] }, badDebt: { $ne: true } };
   if (status === "paid") return { $expr: { $gte: ["$paidMinor", "$amountMinor"] } };
+  if (status === "bad_debt") return { ...unpaid, badDebt: true };
   if (status === "overdue") return { ...unpaid, dueDate: { $lt: today } };
   if (status === "partial") return { ...unpaid, dueDate: { $gte: today }, paidMinor: { $gt: 0 } };
   return { ...unpaid, dueDate: { $gte: today }, paidMinor: 0 };
@@ -52,6 +54,7 @@ async function invoicePayments(invoice, forStudent) {
 async function invoiceDetail(organizationId, invoiceId, { studentId } = {}) {
   const invoice = await FeeInvoice.findOne({ _id: invoiceId, organizationId, isActive: true, ...(studentId ? { studentId } : {}) }).lean();
   if (!invoice) return null;
+  if (studentId) delete invoice.reviewNotes;
   const today = await getOrgToday(organizationId);
   return { ...withStatus(invoice, today), payments: await invoicePayments(invoice, !!studentId) };
 }
@@ -74,6 +77,7 @@ function accountStatus(invoices) {
   const unpaid = invoices.filter((i) => i.balanceMinor > 0);
   if (unpaid.some((i) => i.status === "overdue")) return "overdue";
   if (!unpaid.length) return "paid";
+  if (unpaid.every((i) => i.status === "bad_debt")) return "bad_debt";
   return invoices.some((i) => i.paidMinor > 0) ? "partial" : "pending";
 }
 

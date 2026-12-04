@@ -28,14 +28,15 @@ const rows = [
 test("a preview saves nothing, and the import creates students, invoices and payments", async () => {
   const preview = await api.post("/api/users/import-students", { token: w.adminA, body: { rows, dryRun: true } });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
-  assert.equal(preview.body.valid, 2);
+  assert.equal(preview.body.valid, 3);
   assert.deepEqual(preview.body.duplicates.map((d) => d.row), [4]);
-  assert.deepEqual(preview.body.failed.map((f) => f.row), [5, 6]);
+  assert.deepEqual(preview.body.failed.map((f) => f.row), [6], "only the row with nothing to identify it is blocked");
+  assert.match(preview.body.warnings.find((x) => x.row === 5).messages.join(" "), /Sheet balance 60.00/, "a wrong balance is a warning, not a rejection");
 
   const done = await api.post("/api/users/import-students", { token: w.adminA, body: { rows } });
   assert.equal(done.status, 201, JSON.stringify(done.body));
-  assert.equal(done.body.created, 2);
-  assert.equal(done.body.invoices, 1);
+  assert.equal(done.body.created, 3);
+  assert.equal(done.body.invoices, 2);
 
   const users = (await api.get("/api/users", { token: w.adminA })).body;
   const asha = users.find((u) => u.phone === "9876543210");
