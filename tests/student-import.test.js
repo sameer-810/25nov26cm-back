@@ -2,7 +2,7 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { startServer, makeClient, buildWorld } = require("./helpers");
 
-// The student sheet: name and contact make a student, the fee columns make an invoice and a payment.
+// The student sheet: username, password and name make a student, the fee columns make an invoice and a payment.
 let server;
 let api;
 let w;
@@ -17,12 +17,13 @@ after(async () => {
   if (server) await server.stop();
 });
 
+const P = "Akbar@1234";
 const rows = [
-  { name: "Asha Khan", phone: "9876543210", location: "Pune", course: "AI Mastery", totalFees: "25,000", received: "10000", balance: "15000", joiningDate: "05/01/2026", paymentStatus: "Partial" },
-  { name: "Ravi", phone: "9876500001", totalFees: "", received: "" },
-  { name: "Asha again", phone: "98765 43210" },
-  { name: "Bad Balance", phone: "9000000001", totalFees: "100", received: "50", balance: "60" },
-  { name: "", phone: "9000000002" },
+  { username: "asha1", password: P, name: "Asha Khan", phone: "9876543210", location: "Pune", course: "AI Mastery", totalFees: "25,000", received: "10000", balance: "15000", joiningDate: "05/01/2026", paymentStatus: "Partial" },
+  { username: "ravi1", password: P, name: "Ravi", phone: "9876500001", totalFees: "", received: "" },
+  { username: "Asha1", password: P, name: "Asha again", phone: "98765 43210" },
+  { username: "bad1", password: P, name: "Bad Balance", phone: "9000000001", totalFees: "100", received: "50", balance: "60" },
+  { username: "", password: "", name: "", phone: "9000000002" },
 ];
 
 test("a preview saves nothing, and the import creates students, invoices and payments", async () => {
@@ -30,7 +31,8 @@ test("a preview saves nothing, and the import creates students, invoices and pay
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   assert.equal(preview.body.valid, 3);
   assert.deepEqual(preview.body.duplicates.map((d) => d.row), [4]);
-  assert.deepEqual(preview.body.failed.map((f) => f.row), [6], "only the row with nothing to identify it is blocked");
+  assert.deepEqual(preview.body.failed.map((f) => f.row), [6], "only the row without username, password and name is held back");
+  assert.match(preview.body.failed[0].message, /username, password and name are required/);
   assert.match(preview.body.warnings.find((x) => x.row === 5).messages.join(" "), /Sheet balance 60.00/, "a wrong balance is a warning, not a rejection");
 
   const done = await api.post("/api/users/import-students", { token: w.adminA, body: { rows } });
@@ -39,7 +41,7 @@ test("a preview saves nothing, and the import creates students, invoices and pay
   assert.equal(done.body.invoices, 2);
 
   const users = (await api.get("/api/users", { token: w.adminA })).body;
-  const asha = users.find((u) => u.phone === "9876543210");
+  const asha = users.find((u) => u.username === "asha1");
   assert.equal(asha.role, "student");
   assert.equal(asha.lastName, "Khan");
   assert.equal(asha.location, "Pune");
@@ -53,7 +55,8 @@ test("a preview saves nothing, and the import creates students, invoices and pay
   assert.equal(invoice.status, "partial");
 
   const again = await api.post("/api/users/import-students", { token: w.adminA, body: { rows: rows.slice(0, 1), dryRun: true } });
-  assert.equal(again.body.duplicates.length, 1, "the same contact isn't imported twice");
+  assert.equal(again.body.created, 0, "the same username isn't imported twice");
+  assert.equal(again.body.unchanged, 1);
 });
 
 test("only an org admin can import students", async () => {

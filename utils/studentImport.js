@@ -1,11 +1,10 @@
-const crypto = require("crypto");
 const User = require("../models/User");
 const FeeInvoice = require("../models/FeeInvoice");
 const FeePayment = require("../models/FeePayment");
 const StudentImport = require("../models/StudentImport");
 const { createMember } = require("./members");
 const { validatePassword } = require("./passwordValidator");
-const { findAcrossDatabases, findManyAcrossDatabases } = require("./tenancy");
+const { findManyAcrossDatabases } = require("./tenancy");
 const { normalizeEmail, isValidEmail, httpError } = require("./identity");
 const { isValidDateString } = require("./dates");
 const { getOrgToday } = require("./orgTime");
@@ -70,17 +69,6 @@ function parseDate(value, label, warn) {
 function splitName(name) {
   const [firstName, ...rest] = name.split(/\s+/);
   return { firstName, lastName: rest.join(" ") || "-" };
-}
-
-// name.surname plus the phone's last four digits, with a random ending if that is taken.
-// Only for sheets with no Username column.
-async function usernameFor(name, phone, taken) {
-  const base = `${name.toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "").slice(0, 30) || "student"}${digits(phone).slice(-4)}`;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const candidate = attempt ? `${base}${crypto.randomInt(100, 1000)}` : base;
-    if (!taken.has(candidate) && !(await findAcrossDatabases("User", { username: candidate }, "_id")).length) return candidate;
-  }
-  throw httpError(409, "Couldn't find a free username, add one by hand");
 }
 
 // The fee record the row describes, or the reason there is none. Problems with the sheet's numbers
@@ -176,8 +164,8 @@ function missingDetails(person) {
 
 // Rows arrive mapped by the browser: { row, username, password, name, phone, whatsapp, email, education,
 // location, course, totalFees, received, balance, joiningDate, dueDate, paymentStatus, userId, extra }.
-// A row is blocked only when nothing reliable identifies the student (no username and no name) or its
-// username belongs to someone else. Anything else wrong is a warning: the rest of the row is imported,
+// A row is blocked when its username, password or name is empty, or its username belongs to someone
+// else. Anything else wrong is a warning: the rest of the row is imported,
 // bad values are left empty, and the warning is kept with the student (StudentImport).
 // A username already on a student of this organization updates that student instead: non-empty cells
 // fill in their profile, the password is never touched, and fees are never billed twice.
@@ -188,8 +176,6 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
   const { organizationId } = user;
   const today = await getOrgToday(organizationId);
   const seenUsernames = new Map();
-  const seenPhones = new Map();
-  const generated = new Set();
   // Everything the rows ask about is looked up once for the whole sheet, not once per row: a sheet of
   // a few hundred students otherwise takes minutes, longer than a request may run.
   const wantedUsernames = [...new Set(rows.map((r) => cell(r.username).toLowerCase()).filter(Boolean))];
@@ -227,28 +213,22 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
     const messages = [];
     const warn = (message) => messages.push(message);
     try {
-      if (!rawUsername && !name) throw httpError(400, "No username and no name: nothing identifies this student");
-      if (rawUsername && (/\s/.test(rawUsername) || rawUsername.length > 64)) throw httpError(400, `Username "${rawUsername}" can't have spaces or be longer than 64 characters`);
-      let username = rawUsername.toLowerCase();
-      if (username && seenUsernames.has(username)) { report.duplicates.push({ row: line, name: label, reason: `Same username as row ${seenUsernames.get(username)}` }); continue; }
-      if (username) seenUsernames.set(username, line);
+      // Username, password and name are the sheet's required cells; every other cell may be empty.
+      const absent = [!rawUsername && "username", !cell(row.password) && "password", !name && "name"].filter(Boolean);
+      if (absent.length) throw httpError(400, `No ${absent.join(", ")}: username, password and name are required`);
+      if (/\s/.test(rawUsername) || rawUsername.length > 64) throw httpError(400, `Username "${rawUsername}" can't have spaces or be longer than 64 characters`);
+      const username = rawUsername.toLowerCase();
+      if (seenUsernames.has(username)) { report.duplicates.push({ row: line, name: label, reason: `Same username as row ${seenUsernames.get(username)}` }); continue; }
+      seenUsernames.set(username, line);
 
       const phone = cell(row.phone).slice(0, 40);
       if (phone && digits(phone).length < 7) warn(`Contact "${phone}" doesn't look like a phone number; kept as written`);
-      // No username column: the old sheet shape. The contact is then what tells students apart.
-      if (!username && phone) {
-        if (seenPhones.has(digits(phone))) { report.duplicates.push({ row: line, name: label, reason: `Same contact as row ${seenPhones.get(digits(phone))}` }); continue; }
-        seenPhones.set(digits(phone), line);
-        if (await User.exists({ organizationId, role: "student", phone })) { report.duplicates.push({ row: line, name: label, reason: `A student with contact ${phone} already exists` }); continue; }
-      }
 
       let existing = null;
-      if (username) {
-        const hit = holderOf.get(username);
-        if (hit) {
-          existing = mineByUsername.get(username) || null;
-          if (!existing || String(hit.organizationId) !== String(organizationId)) throw httpError(409, `Username "${rawUsername}" belongs to another account`);
-        }
+      const hit = holderOf.get(username);
+      if (hit) {
+        existing = mineByUsername.get(username) || null;
+        if (!existing || String(hit.organizationId) !== String(organizationId)) throw httpError(409, `Username "${rawUsername}" belongs to another account`);
       }
 
       let email = "";
@@ -280,7 +260,6 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
           else password = raw;
         }
       }
-      if (!name && !existing) warn("No name: the username is shown until a name is added");
 
       if (strict && messages.length) {
         report.failed.push({ row: line, name: label, message: `Held back (warnings): ${messages.join("; ")}` });
@@ -295,10 +274,8 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
         const changes = {};
         for (const [key, value] of Object.entries(fields)) if (value && value !== (existing[key] || "")) changes[key] = value;
         if (email && email !== existing.email) changes.email = email;
-        if (name) {
-          const split = splitName(name);
-          if (split.firstName !== existing.firstName || split.lastName !== existing.lastName) Object.assign(changes, split);
-        }
+        const split = splitName(name);
+        if (split.firstName !== existing.firstName || split.lastName !== existing.lastName) Object.assign(changes, split);
         const changed = !!Object.keys(changes).length;
         const billed = billedOf.get(String(existing._id));
         if (billed && plan && (billed.amountMinor !== plan.total || billed.paidMinor !== plan.received)) {
@@ -309,7 +286,7 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
             if (Object.keys(changes).length) await User.updateOne({ _id: existing._id }, { $set: changes }, { session });
             if (changes.firstName) await FeeInvoice.updateMany({ organizationId, studentId: existing._id }, { $set: { studentName: `${changes.firstName} ${changes.lastName}`.replace(/ -$/, "") } }, { session });
             if (!billed && plan) {
-              await createInvoice({ organizationId, student: existing, name: name || `${existing.firstName} ${existing.lastName}`.replace(/ -$/, ""), course, plan, joined, dueDate, today, actorId: user._id, session });
+              await createInvoice({ organizationId, student: existing, name, course, plan, joined, dueDate, today, actorId: user._id, session });
               report.invoices += 1;
             }
             await StudentImport.updateOne(
@@ -323,11 +300,9 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
         else report.unchanged += 1;
         noteMissing(report, line, label, missingDetails({ ...existing.toObject(), ...changes }));
       } else {
-        if (!username) username = await usernameFor(name, phone, generated);
-        generated.add(username);
         const input = {
           role: "student", username, email: email || `${username}@${PLACEHOLDER_DOMAIN}`,
-          ...(name ? splitName(name) : { firstName: rawUsername, lastName: "-" }),
+          ...splitName(name),
           phone, studentWhatsapp: fields.studentWhatsapp, education: fields.education || NO_EDUCATION, location: fields.location,
           ...(password ? { password } : {}), mustChangePassword: true,
         };
@@ -344,7 +319,7 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
           await fees.inTransaction(async (session) => {
             const { user: student } = await createMember(user.role, organizationId, input, { session, userId });
             if (course || joined) await User.updateOne({ _id: student._id }, { $set: { course, joiningDate: joined } }, { session });
-            if (plan) await createInvoice({ organizationId, student, name: name || rawUsername, course, plan, joined, dueDate, today, actorId: user._id, session });
+            if (plan) await createInvoice({ organizationId, student, name, course, plan, joined, dueDate, today, actorId: user._id, session });
             await StudentImport.create([{ organizationId, studentId: student._id, importedBy: user._id, ...record }], { session });
           });
           report.created += 1;

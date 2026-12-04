@@ -31,7 +31,7 @@ after(async () => {
 });
 
 test("a Payment status that disagrees with the amounts or due date is imported as written and flagged", async () => {
-  const row = (name, phone, fields) => ({ name, phone, totalFees: "10000", ...fields });
+  const row = (name, phone, fields) => ({ username: `dw${phone}`, password: "Akbar@1234", name, phone, totalFees: "10000", ...fields });
   const rows = [
     row("Paid Ok", "9100000001", { received: "10000", paymentStatus: "Paid" }),
     row("Partial Ok", "9100000002", { received: "4000", joiningDate: "2026-01-05", paymentStatus: "partial" }),
@@ -46,8 +46,7 @@ test("a Payment status that disagrees with the amounts or due date is imported a
   const preview = await ok(api.post("/api/users/import-students", { token: w.adminA, body: { rows, dryRun: true } }));
   assert.equal(preview.valid, 9, JSON.stringify(preview.failed));
   assert.deepEqual(preview.failed, [], "a status problem never blocks the student");
-  // This sheet has no password column, so every row also says to reset the password; that's not checked here.
-  const flagged = Object.fromEntries(preview.warnings.map((x) => [x.row, x.messages.filter((m) => !/No password/.test(m)).join(" ")]).filter(([, m]) => m));
+  const flagged = Object.fromEntries(preview.warnings.map((x) => [x.row, x.messages.join(" ")]));
   assert.deepEqual(Object.keys(flagged).map(Number), [6, 7, 8, 9, 10]);
   assert.match(flagged[6], /Status "Paid" but 1000\.00 is still due/);
   assert.match(flagged[7], /Status "Unpaid" but 100\.00 was received/);

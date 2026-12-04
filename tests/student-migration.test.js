@@ -26,9 +26,10 @@ const rows = [
   { row: 3, username: u(2), password: PASSWORD, name: "Soud Khan", course: "Infra Pro", totalFees: "25000", received: "25000", balance: "0", joiningDate: "4/14/2026", paymentStatus: "Completed", phone: "9137879428", whatsapp: "9137879428" },
   { row: 4, username: u(3), password: PASSWORD, name: "Zaid", course: "Full Stack", totalFees: "17000", received: "16000", balance: "0", joiningDate: "not a date", paymentStatus: "completed" },
   { row: 5, username: u(4), password: PASSWORD, name: "", course: "", totalFees: "", received: "", balance: "", paymentStatus: "" },
-  { row: 6, username: u(5), password: "", name: "Pending Person", course: "AWS", totalFees: "20000", received: "5000", balance: "15000", joiningDate: "46000", paymentStatus: "pending", email: "not-an-email" },
+  { row: 6, username: u(5), password: PASSWORD, name: "Pending Person", course: "AWS", totalFees: "20000", received: "5000", balance: "15000", joiningDate: "46000", paymentStatus: "pending", email: "not-an-email" },
   { row: 7, username: u(1), password: PASSWORD, name: "Copy of Shahid" },
   { row: 8, username: "", name: "" },
+  { row: 9, username: u(6), password: "", name: "No Password", course: "AWS", totalFees: "1000", received: "0" },
 ];
 
 const post = (body) => api.post("/api/users/import-students", { token: w.adminA, body });
@@ -36,26 +37,29 @@ const invoicesOf = async (q) => (await api.get(`/api/fees/invoices?${q}`, { toke
 let report;
 
 describe("importing incomplete student records", () => {
-  test("blocks only unidentifiable and duplicate rows, and imports every other row", async () => {
+  test("holds back rows without a username, password or name and duplicates, and imports every other row", async () => {
     const preview = await post({ rows, dryRun: true, fileName: "students.xlsx" });
     assert.equal(preview.status, 200, JSON.stringify(preview.body));
-    assert.equal(preview.body.valid, 5);
+    assert.equal(preview.body.valid, 4);
     assert.deepEqual(preview.body.duplicates.map((d) => d.row), [7]);
-    assert.deepEqual(preview.body.failed.map((f) => f.row), [8]);
+    assert.deepEqual(preview.body.failed.map((f) => f.row), [5, 8, 9]);
+    const failedOf = (row) => preview.body.failed.find((x) => x.row === row).message;
+    assert.match(failedOf(5), /^No name:/);
+    assert.match(failedOf(8), /^No username, password, name:/);
+    assert.match(failedOf(9), /^No password:/);
 
     const res = await post({ rows, fileName: "students.xlsx" });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     report = res.body;
-    assert.equal(report.created, 5);
-    assert.equal(report.invoices, 4, "the row without fees gets no invoice");
-    assert.ok(report.incomplete >= 4);
+    assert.equal(report.created, 4);
+    assert.equal(report.invoices, 4);
+    assert.equal(report.failed.length, 3, "held-back rows are never created");
+    assert.ok(report.incomplete >= 3, "empty contact or dates don't stop a row");
     assert.ok(!JSON.stringify(report).includes(PASSWORD), "passwords never come back");
     const warningsOf = (row) => report.warnings.find((x) => x.row === row)?.messages.join(" | ") || "";
     assert.match(warningsOf(4), /isn't a date/);
     assert.match(warningsOf(4), /still due/, "Completed with money still due is flagged");
     assert.match(warningsOf(4), /Sheet balance/);
-    assert.match(warningsOf(5), /No name/);
-    assert.match(warningsOf(6), /No password/);
     assert.match(warningsOf(6), /Email "not-an-email"/);
     assert.equal(report.discrepancies, 1);
   });
@@ -65,7 +69,7 @@ describe("importing incomplete student records", () => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.user.mustChangePassword, true);
     assert.equal(res.body.user.username, u(1).toLowerCase());
-    assert.equal((await api.post("/api/auth/login", { body: { username: u(5), password: PASSWORD } })).status, 401, "no password in the sheet: no sign-in until reset");
+    assert.equal((await api.post("/api/auth/login", { body: { username: u(6), password: PASSWORD } })).status, 401, "a row without a password isn't imported");
   });
 
   test("fee records keep the sheet's status, amounts and problems", async () => {
@@ -117,11 +121,6 @@ describe("importing incomplete student records", () => {
     assert.equal(profile.sections.student.import.original.paymentStatus, "Completed");
     assert.equal(profile.sections.student.import.original.password, undefined);
 
-    const users = (await api.get("/api/users?role=student", { token: w.adminA })).body;
-    const noName = users.find((x) => x.username === u(4).toLowerCase());
-    const p4 = (await api.get(`/api/members/${noName._id}/profile`, { token: w.adminA })).body;
-    assert.ok(p4.sections.student.missing.includes("Full name"));
-    assert.ok(p4.sections.student.completion < 50);
   });
 
   test("editing the profile and the fee record keeps both in step", async () => {
@@ -139,24 +138,25 @@ describe("importing incomplete student records", () => {
 
   test("importing the same sheet again duplicates nothing and erases nothing", async () => {
     const before = (await invoicesOf(`q=MG${tag}`)).length;
-    const again = await post({ rows: [{ ...rows[0], name: "", phone: "", course: "" }, { ...rows[3], name: "Now Named" }], fileName: "students.xlsx" });
+    const again = await post({ rows: [{ ...rows[0], name: "Shahid Shaikh", phone: "", course: "" }, { ...rows[2], name: "Zaid Now" }, { ...rows[0], row: 10, name: "" }], fileName: "students.xlsx" });
     assert.equal(again.status, 201, JSON.stringify(again.body));
     assert.equal(again.body.created, 0);
     assert.equal(again.body.updated, 1, "only the row that brings something new counts as updated");
     assert.equal(again.body.unchanged, 1);
+    assert.match(again.body.failed[0].message, /^No name:/, "a row with an empty name is held back, not applied");
     assert.equal(again.body.invoices, 0, "fees are never billed twice");
     assert.equal((await invoicesOf(`q=MG${tag}`)).length, before);
 
     const users = (await api.get("/api/users?role=student", { token: w.adminA })).body;
     const shahid = users.find((x) => x.username === u(1).toLowerCase());
-    assert.equal(shahid.lastName, "Shaikh", "an empty name cell doesn't undo the edit");
+    assert.equal(shahid.lastName, "Shaikh", "the held-back row didn't undo the edit");
     assert.equal(shahid.phone, "9000012345", "an empty cell never clears a saved value");
-    assert.equal(users.find((x) => x.username === u(4).toLowerCase()).firstName, "Now", "a name added in the sheet fills in the profile");
+    assert.equal(users.find((x) => x.username === u(3).toLowerCase()).lastName, "Now", "a changed name in the sheet updates the profile");
     assert.equal((await api.post("/api/auth/login", { body: { username: u(1), password: PASSWORD } })).status, 200, "the password is untouched");
   });
 
   test("a username of another account blocks the row; strict mode holds back rows with warnings", async () => {
-    const taken = await post({ rows: [{ username: w.teacher1.user.username, name: "Impostor" }], dryRun: true });
+    const taken = await post({ rows: [{ username: w.teacher1.user.username, name: "Impostor", password: PASSWORD }], dryRun: true });
     assert.match(taken.body.failed[0].message, /belongs to another account/);
     const strict = await post({ rows: [{ username: u(9), name: "Careful", password: PASSWORD, joiningDate: "31/31/2026" }], dryRun: true, strict: true });
     assert.equal(strict.body.valid, 0);
