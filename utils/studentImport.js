@@ -5,7 +5,7 @@ const FeePayment = require("../models/FeePayment");
 const StudentImport = require("../models/StudentImport");
 const { createMember } = require("./members");
 const { validatePassword } = require("./passwordValidator");
-const { findAcrossDatabases } = require("./tenancy");
+const { findAcrossDatabases, findManyAcrossDatabases } = require("./tenancy");
 const { normalizeEmail, isValidEmail, httpError } = require("./identity");
 const { isValidDateString } = require("./dates");
 const { getOrgToday } = require("./orgTime");
@@ -190,6 +190,30 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
   const seenUsernames = new Map();
   const seenPhones = new Map();
   const generated = new Set();
+  // Everything the rows ask about is looked up once for the whole sheet, not once per row: a sheet of
+  // a few hundred students otherwise takes minutes, longer than a request may run.
+  const wantedUsernames = [...new Set(rows.map((r) => cell(r.username).toLowerCase()).filter(Boolean))];
+  const wantedEmails = [...new Set(rows.map((r) => normalizeEmail(r.email || "")).filter((e) => e && isValidEmail(e)))];
+  const wantedUserIds = [...new Set(rows.map((r) => cell(r.userId)).filter(Boolean))];
+  const [holders, emailHolders, mine, takenUserIds] = await Promise.all([
+    wantedUsernames.length ? findManyAcrossDatabases("User", { username: { $in: wantedUsernames } }, "_id username organizationId role") : [],
+    wantedEmails.length ? findManyAcrossDatabases("User", { email: { $in: wantedEmails } }, "_id email", { collation: { locale: "en", strength: 2 } }) : [],
+    wantedUsernames.length ? User.find({ organizationId, role: "student", username: { $in: wantedUsernames } }) : [],
+    wantedUserIds.length ? User.find({ organizationId, userId: { $in: wantedUserIds } }).select("userId").lean() : [],
+  ]);
+  const holderOf = new Map(holders.map((h) => [h.username, h]));
+  const emailOwners = new Map();
+  emailHolders.forEach((h) => emailOwners.set(h.email.toLowerCase(), [...(emailOwners.get(h.email.toLowerCase()) || []), String(h._id)]));
+  const mineByUsername = new Map(mine.map((m) => [m.username, m]));
+  const userIdsTaken = new Set(takenUserIds.map((u) => u.userId));
+  const billedRecords = mine.length ? await FeeInvoice.find({ organizationId, studentId: { $in: mine.map((m) => m._id) }, imported: true, isActive: true }).select("studentId amountMinor paidMinor").lean() : [];
+  const billedOf = new Map(billedRecords.map((b) => [String(b.studentId), b]));
+  const passwordChecks = new Map();
+  const checkPassword = async (raw) => {
+    if (!passwordChecks.has(raw)) passwordChecks.set(raw, await validatePassword(raw, organizationId));
+    return passwordChecks.get(raw);
+  };
+  let memberRulesChecked = false;
   const report = {
     total: rows.length, valid: 0, created: 0, updated: 0, unchanged: 0, invoices: 0, incomplete: 0,
     warnings: [], incompleteRows: [], discrepancies: 0, duplicates: [], failed: [],
@@ -220,10 +244,10 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
 
       let existing = null;
       if (username) {
-        const [hit] = await findAcrossDatabases("User", { username }, "_id organizationId role");
+        const hit = holderOf.get(username);
         if (hit) {
-          if (String(hit.doc.organizationId) !== String(organizationId) || hit.doc.role !== "student") throw httpError(409, `Username "${rawUsername}" belongs to another account`);
-          existing = await User.findById(hit.doc._id);
+          existing = mineByUsername.get(username) || null;
+          if (!existing || String(hit.organizationId) !== String(organizationId)) throw httpError(409, `Username "${rawUsername}" belongs to another account`);
         }
       }
 
@@ -231,9 +255,9 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
       if (cell(row.email)) {
         const wanted = normalizeEmail(row.email);
         if (!isValidEmail(wanted)) warn(`Email "${cell(row.email)}" isn't valid, so it was left empty`);
-        else if ((await findAcrossDatabases("User", { email: wanted, ...(existing ? { _id: { $ne: existing._id } } : {}) }, "_id", { collation: { locale: "en", strength: 2 } })).length) {
+        else if ((emailOwners.get(wanted.toLowerCase()) || []).some((id) => !existing || id !== String(existing._id))) {
           warn(`Email ${wanted} is already used by another account, so it was left empty`);
-        } else email = wanted;
+        } else { email = wanted; emailOwners.set(wanted.toLowerCase(), [`row ${line}`]); }
       }
       const joined = parseDate(row.joiningDate, "Joining date", warn);
       const givenDue = parseDate(row.dueDate, "Due date", warn);
@@ -251,7 +275,7 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
         const raw = cell(row.password).replace(/^mailto:/i, "");
         if (!raw) warn("No password: use Reset Password on Members to give a sign-in");
         else {
-          const errors = await validatePassword(raw, organizationId);
+          const errors = await checkPassword(raw);
           if (errors.length) warn(`The password doesn't meet the password rules (${errors.join(", ")}): use Reset Password on Members`);
           else password = raw;
         }
@@ -276,7 +300,7 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
           if (split.firstName !== existing.firstName || split.lastName !== existing.lastName) Object.assign(changes, split);
         }
         const changed = !!Object.keys(changes).length;
-        const billed = await FeeInvoice.findOne({ organizationId, studentId: existing._id, imported: true, isActive: true }).select("amountMinor paidMinor").lean();
+        const billed = billedOf.get(String(existing._id));
         if (billed && plan && (billed.amountMinor !== plan.total || billed.paidMinor !== plan.received)) {
           warn(`The sheet's fees (${fees.formatMinor(plan.total)} total, ${fees.formatMinor(plan.received)} received) differ from the fee record (${fees.formatMinor(billed.amountMinor)}, ${fees.formatMinor(billed.paidMinor)}); change it in Fees if the sheet is right`);
         }
@@ -308,7 +332,14 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
           ...(password ? { password } : {}), mustChangePassword: true,
         };
         const userId = cell(row.userId);
-        if (dryRun) await createMember(user.role, organizationId, input, { dryRun, userId });
+        if (userId && userIdsTaken.has(userId)) throw httpError(409, `User ID ${userId} is already used`);
+        if (userId) userIdsTaken.add(userId);
+        // createMember's own checks run in full on a real import; for the preview, once is enough to catch
+        // anything about the organization itself, since everything per row was checked above.
+        if (dryRun) {
+          if (!memberRulesChecked) await createMember(user.role, organizationId, input, { dryRun, userId });
+          memberRulesChecked = true;
+        }
         else {
           await fees.inTransaction(async (session) => {
             const { user: student } = await createMember(user.role, organizationId, input, { session, userId });

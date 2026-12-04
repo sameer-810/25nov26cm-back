@@ -163,6 +163,15 @@ async function findAcrossDatabases(modelName, filter, projection, options) {
   return found;
 }
 
+// Every matching record in every database, for checking many values in one go (a bulk import).
+async function findManyAcrossDatabases(modelName, filter, projection, options) {
+  const found = [];
+  await eachDatabase(async () => {
+    found.push(...await modelFor(modelName).find(filter, projection, options).lean());
+  }, `lookup ${modelName}`);
+  return found;
+}
+
 // router.param() handler for public links (share tokens, webhooks): runs the rest of the request in the
 // database holding the record. filterOf(value) returns the filter, or null for a malformed value.
 const routeByRecord = (modelName, filterOf) => async (req, _res, next, value) => {
@@ -225,5 +234,5 @@ mongoose.plugin((schema) => {
 
 module.exports = {
   SHARED_MODELS, tenantModel, currentConnection, inTenant, contextFor, runInContext, runShared, runForOrganization,
-  eachDatabase, findAcrossDatabases, routeByRecord, invalidateRoutes, tenantModelNames, ROUTE_TTL_MS, ensureRoutes, isMoved, startTenancy, CONNECT_OPTIONS, als,
+  eachDatabase, findAcrossDatabases, findManyAcrossDatabases, routeByRecord, invalidateRoutes, tenantModelNames, ROUTE_TTL_MS, ensureRoutes, isMoved, startTenancy, CONNECT_OPTIONS, als,
 };
