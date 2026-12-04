@@ -6,7 +6,7 @@ const User = require("../models/User");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
-const { isValidDateString } = require("../utils/dates");
+const { isValidDateString, time12 } = require("../utils/dates");
 const { teamMemberIds } = require("../utils/team");
 const { can } = require("../utils/permissions");
 
@@ -144,12 +144,12 @@ async function createAttendanceNotification(userId, organizationId, status, date
       .replace(/\{name\}/g, () => studentName)
       .replace(/\{status\}/g, () => statusLabel)
       .replace(/\{date\}/g, () => date)
-      .replace(/\{time\}/g, () => time)
+      .replace(/\{time\}/g, () => time12(time))
       .replace(/\{org\}/g, () => config.orgName);
 
     const message = template
       ? fill(template)
-      : `Attendance Notification\n\nStudent: ${studentName}\nOrganization: ${config.orgName}\nDate: ${date}\nTime: ${time}\nStatus: ${statusLabel}\n\nThis is an automated notification from ${config.orgName}.`;
+      : `Attendance Notification\n\nStudent: ${studentName}\nOrganization: ${config.orgName}\nDate: ${date}\nTime: ${time12(time)}\nStatus: ${statusLabel}\n\nThis is an automated notification from ${config.orgName}.`;
 
     return await WhatsappNotification.create({
       organizationId,

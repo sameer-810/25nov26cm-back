@@ -8,7 +8,7 @@ const { isObjectId, httpError } = require("../utils/identity");
 const { assertOrgUsers } = require("../utils/refs");
 const { holdsRole } = require("../utils/roles");
 const { cleanRecipients, recipientChoices, shareContent, revokeContent, listShares } = require("../utils/sharing");
-const { isValidDateString } = require("../utils/dates");
+const { isValidDateString, time12 } = require("../utils/dates");
 const { notifyMultiple } = require("../utils/notifier");
 const { requireAcademy, allowRoles, optionalText, requiredText, oneOf, dateOrEmpty } = require("../utils/academy/access");
 const { studentLectures, studentLecture, dateRange, LECTURE_VIEW } = require("../utils/academy/studentRecords");
@@ -144,7 +144,7 @@ router.post("/", staffOnly, asyncHandler(async (req, res) => {
 
   const told = [...batch.students, lecture.teacherId].map(String).filter((id) => id !== String(user._id));
   if (told.length) {
-    await notifyMultiple([...new Set(told)], user.organizationId, "lecture", "New lecture", `${lecture.title} on ${lecture.date} at ${lecture.startTime}`, lecture._id);
+    await notifyMultiple([...new Set(told)], user.organizationId, "lecture", "New lecture", `${lecture.title} on ${lecture.date} at ${time12(lecture.startTime)}`, lecture._id);
   }
   res.status(201).json(lecture);
 }));

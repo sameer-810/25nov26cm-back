@@ -5,7 +5,7 @@ const Project = require("../models/Project");
 const { httpError, isObjectId } = require("./identity");
 const { teamMemberFilter } = require("./team");
 const { can } = require("./permissions");
-const { partsInZone } = require("./dates");
+const { partsInZone, time12 } = require("./dates");
 const { getOrgTimezone } = require("./orgTime");
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -47,9 +47,9 @@ async function assertNoOverlap(userId, date, startTime, endTime, overnight, exce
     return start < eEnd && s < end;
   };
   const clash = sameDay.find(clashes);
-  if (clash) throw httpError(409, `This overlaps an existing entry (${clash.startTime} - ${clash.endTime})`);
+  if (clash) throw httpError(409, `This overlaps an existing entry (${time12(clash.startTime)} - ${time12(clash.endTime)})`);
   const onBreak = breaks.find(clashes);
-  if (onBreak) throw httpError(409, `This overlaps a ${onBreak.kind === "lecture" ? "lecture" : "break"} (${onBreak.startTime} - ${onBreak.endTime})`);
+  if (onBreak) throw httpError(409, `This overlaps a ${onBreak.kind === "lecture" ? "lecture" : "break"} (${time12(onBreak.startTime)} - ${time12(onBreak.endTime)})`);
 }
 
 const fullName = (user) => `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.username || "";

@@ -1,4 +1,5 @@
 const Attendance = require("../models/Attendance");
+const { time12 } = require("../utils/dates");
 const AttendancePolicy = require("../models/AttendancePolicy");
 const TimeEntry = require("../models/TimeEntry");
 const { eachDatabase } = require("../utils/tenancy");
@@ -46,7 +47,7 @@ async function stopLongTimers(now = new Date()) {
     try {
       const saved = await stopTimer(entry, now);
       stopped += 1;
-      await logActivity(entry.userId, entry.organizationId, "timer_auto_stop", `"${entry.taskName}" stopped automatically at ${saved.endTime}, 3 hours after it started`);
+      await logActivity(entry.userId, entry.organizationId, "timer_auto_stop", `"${entry.taskName}" stopped automatically at ${time12(saved.endTime)}, 3 hours after it started`);
       await createNotification(entry.userId, entry.organizationId, "timetracking", "Timer stopped", `"${entry.taskName}" stopped automatically after 3 hours.`);
     } catch (err) {
       if (err.statusCode !== 409) throw err; // 409: stopped by the person in the meantime

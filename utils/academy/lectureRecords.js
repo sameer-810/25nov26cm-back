@@ -1,4 +1,5 @@
 const { currentConnection } = require("../tenancy");
+const { time12 } = require("../dates");
 const Lecture = require("../../models/Lecture");
 const TimeBreak = require("../../models/TimeBreak");
 const Batch = require("../../models/Batch");
@@ -50,7 +51,7 @@ async function assertNoClash(lecture, session) {
   }).session(session).lean();
   if (!clash) return;
   const who = String(clash.teacherId) === String(teacherId) ? "This teacher" : "This batch";
-  throw httpError(409, `${who} already has a lecture from ${clash.startTime} to ${clash.endTime} on ${date}`);
+  throw httpError(409, `${who} already has a lecture from ${time12(clash.startTime)} to ${time12(clash.endTime)} on ${date}`);
 }
 
 // The same syllabus topic taught to the same batch twice on one day is usually a double entry.
@@ -62,7 +63,7 @@ async function assertTopicNotRepeated(lecture, session) {
   const repeat = await Lecture.findOne({
     organizationId, batchId, date, _id: { $ne: _id }, isActive: true, status: { $ne: "cancelled" }, "coveredTopics.topicId": { $in: ids },
   }).select("title startTime").session(session).lean();
-  if (repeat) throw httpError(409, `This batch was already taught one of these topics on ${date} in "${repeat.title}" at ${repeat.startTime}. Tick Teach again to save it anyway.`);
+  if (repeat) throw httpError(409, `This batch was already taught one of these topics on ${date} in "${repeat.title}" at ${time12(repeat.startTime)}. Tick Teach again to save it anyway.`);
 }
 
 // Two simultaneous requests could each see a free slot. Writing the teacher's and

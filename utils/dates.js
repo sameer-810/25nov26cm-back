@@ -59,6 +59,14 @@ function daysInclusive(start, end) {
   return Math.round(ms / 86400000) + 1;
 }
 
+// "14:05" or "14:05:30" -> "2:05 PM" / "2:05:30 PM", for text people read. Stored times stay 24-hour.
+function time12(value) {
+  const match = /^(\d{1,2}):(\d{2})(:\d{2})?$/.exec(value || "");
+  if (!match) return value || "";
+  const hours = Number(match[1]);
+  return `${hours % 12 || 12}:${match[2]}${match[3] || ""} ${hours < 12 ? "AM" : "PM"}`;
+}
+
 const monthKey = (dateStr) => dateStr.slice(0, 7);
 const yearKey = (dateStr) => dateStr.slice(0, 4);
 
@@ -78,5 +86,5 @@ function monthRange(dateStr) {
 
 module.exports = {
   isValidTimezone, isValidDateString, partsInZone, zonedToInstant, todayInZone, timeInZone, addDays, daysInclusive,
-  monthKey, yearKey, weekRange, monthRange,
+  monthKey, yearKey, weekRange, monthRange, time12,
 };

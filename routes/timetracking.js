@@ -8,7 +8,7 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { createNotification } = require("../utils/notifier");
 const { assertLocationAllowed } = require("../utils/location");
 const { getOrgToday, getOrgTimezone } = require("../utils/orgTime");
-const { isValidDateString, weekRange, monthRange, partsInZone } = require("../utils/dates");
+const { isValidDateString, weekRange, monthRange, partsInZone, time12 } = require("../utils/dates");
 const { isObjectId, httpError } = require("../utils/identity");
 const { can } = require("../utils/permissions");
 const { logActivity } = require("../utils/activityLogger");
@@ -206,7 +206,7 @@ router.post("/", asyncHandler(async (req, res) => {
     history: [historyItem(req.user, "submitted")],
   });
 
-  createNotification(req.user._id, req.user.organizationId, "time", "Time Entry Submitted", `${taskName} — ${startTime} to ${endTime} (waiting for approval)`);
+  createNotification(req.user._id, req.user.organizationId, "time", "Time Entry Submitted", `${taskName} — ${time12(startTime)} to ${time12(endTime)} (waiting for approval)`);
   return res.status(201).json(entry);
 }));
 
@@ -266,7 +266,7 @@ router.delete("/:id", asyncHandler(async (req, res) => {
   }
 
   await TimeEntry.deleteOne({ _id: entry._id });
-  await logActivity(req.user._id, entry.organizationId, "time_entry_deleted", `${entry.date} ${entry.startTime}-${entry.endTime} "${entry.taskName}" (${entry.status || "approved"})`, req.ip);
+  await logActivity(req.user._id, entry.organizationId, "time_entry_deleted", `${entry.date} ${time12(entry.startTime)}-${time12(entry.endTime)} "${entry.taskName}" (${entry.status || "approved"})`, req.ip);
   return res.json({ message: "Entry deleted" });
 }));
 
@@ -300,7 +300,7 @@ async function review(req, res, approve) {
     { new: true },
   );
   if (!updated) throw httpError(409, "Someone else reviewed this entry first");
-  const label = `${updated.date} ${updated.startTime}-${updated.endTime} "${updated.taskName}"`;
+  const label = `${updated.date} ${time12(updated.startTime)}-${time12(updated.endTime)} "${updated.taskName}"`;
   await logActivity(req.user._id, updated.organizationId, approve ? "time_entry_approved" : "time_entry_rejected", `${label}${approve ? "" : `: ${reason}`}`.slice(0, 500), req.ip);
   createNotification(updated.userId, updated.organizationId, "time", approve ? "Time Entry Approved" : "Time Entry Rejected", approve ? label : `${label} — ${reason}`);
   res.json(updated);

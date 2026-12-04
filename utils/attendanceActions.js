@@ -7,7 +7,7 @@ const Organization = require("../models/Organization");
 const { createAttendanceNotification } = require("../routes/whatsapp");
 const User = require("../models/User");
 const { createNotification, notifyMultiple } = require("./notifier");
-const { partsInZone } = require("./dates");
+const { partsInZone, time12 } = require("./dates");
 const { isObjectId, httpError } = require("./identity");
 
 // Calendar date and wall-clock time in the policy's time zone. Every attendance
@@ -84,7 +84,7 @@ async function checkIn({ user, policies, org, policyId, at = new Date(), source,
     existing.checkInTime = currentTime;
     existing.checkOutTime = "";
     await existing.save();
-    if (notify) createNotification(userId, orgId, "attendance", "Checked In", `You checked in at ${currentTime}`);
+    if (notify) createNotification(userId, orgId, "attendance", "Checked In", `You checked in at ${time12(currentTime)}`);
     return { record: existing, created: false };
   }
 
@@ -106,12 +106,12 @@ async function checkIn({ user, policies, org, policyId, at = new Date(), source,
     if (["student", "employee"].includes(role)) {
       createAttendanceNotification(userId.toString(), orgId?.toString() || "", status, today, currentTime);
     }
-    createNotification(userId, orgId, "attendance", "Checked In", `You checked in at ${currentTime}`);
+    createNotification(userId, orgId, "attendance", "Checked In", `You checked in at ${time12(currentTime)}`);
     // Only the org admin approves a Member account, so the request goes to every admin.
     if (role === "member" && status === "pending") {
       const admins = await User.find({ organizationId: orgId, role: "org_admin", isActive: true }).distinct("_id");
       const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.username || "A member";
-      if (admins.length) await notifyMultiple(admins, orgId, "attendance", "Attendance needs approval", `${name} checked in at ${currentTime}`, record._id);
+      if (admins.length) await notifyMultiple(admins, orgId, "attendance", "Attendance needs approval", `${name} checked in at ${time12(currentTime)}`, record._id);
     }
   }
   return { record, created: true };
@@ -142,7 +142,7 @@ async function checkOut({ user, policies, policyId, at = new Date(), source, not
   attendance.checkOutTime = currentTime;
   if (!attendance.markedBy) attendance.markedBy = userId;
   await attendance.save();
-  if (notify) createNotification(userId, orgId, "attendance", "Checked Out", `You checked out at ${currentTime}`);
+  if (notify) createNotification(userId, orgId, "attendance", "Checked Out", `You checked out at ${time12(currentTime)}`);
   return attendance;
 }
 
