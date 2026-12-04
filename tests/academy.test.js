@@ -372,6 +372,18 @@ describe("fees", () => {
     assert.ok((await ok(get(`/api/fees/invoices?studentId=${w.s1.user._id}`, w.s2.token))).invoices.every((i) => i.studentId === w.s2.user._id));
   });
 
+  test("an admin edits an unpaid invoice's details, then deletes it", async () => {
+    const draft = await ok(post("/api/fees/invoices", w.adminA, { studentId: w.s2.user._id, title: "Wrong fee", amountMinor: 5000, dueDate: FUTURE }), 201);
+    const edited = await ok(put(`/api/fees/invoices/${draft._id}`, w.adminA, { title: "Lab fee", amountMinor: 7500, dueDate: "2099-12-31", notes: "Corrected" }));
+    assert.equal(edited.title, "Lab fee");
+    assert.equal(edited.amountMinor, 7500);
+    assert.equal(edited.dueDate, "2099-12-31");
+    assert.equal(edited.notes, "Corrected");
+    assert.equal(await status(put(`/api/fees/invoices/${draft._id}`, w.teacher1.token, { title: "x" })), 403);
+    await ok(api.del(`/api/fees/invoices/${draft._id}`, { token: w.adminA }));
+    assert.equal(await status(get(`/api/fees/invoices/${draft._id}`, w.adminA)), 404);
+  });
+
   test("another organization can't see or touch an invoice", async () => {
     assert.equal(await status(get(`/api/fees/invoices/${invoice._id}`, w.adminB)), 404);
     assert.equal(await status(post(`/api/fees/invoices/${invoice._id}/payments`, w.adminB, { amountMinor: 1, date: today, method: "cash" })), 404);
