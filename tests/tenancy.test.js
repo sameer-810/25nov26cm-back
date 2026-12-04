@@ -101,6 +101,18 @@ describe("after organization B moves to its own database", () => {
     assert.equal((await api.get("/api/tenant-database", { token: w.adminB })).body.mode, "dedicated");
   });
 
+  test("a student sheet imports into its own database, with User IDs numbered from Settings", async () => {
+    // Numbering reads the organization (shared database) while the import's transaction runs in its own.
+    const rows = [{ row: 2, username: `sheet${w.tag}`, password: "Akbar@1234", name: "Sheet Student", totalFees: "6000", received: "3000", joiningDate: "2026-01-01" }];
+    const res = await api.post("/api/users/import-students", { token: w.adminB, body: { dryRun: false, fileName: "own.xlsx", rows } });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.created, 1);
+    assert.equal(res.body.invoices, 1);
+    const student = await withDb(own.uri, (d) => d.collection("users").findOne({ username: `sheet${w.tag}` }));
+    assert.ok(student?.userId, "a User ID was assigned");
+    assert.equal(await withDb(server.uri, (d) => d.collection("users").countDocuments({ username: `sheet${w.tag}` })), 0);
+  });
+
   test("another organization can't see it, and organization A is unaffected", async () => {
     assert.notEqual((await api.get(`/api/users/${fresh._id}`, { token: w.adminA })).status, 200);
     const listA = await api.get("/api/users", { token: w.adminA });

@@ -9,8 +9,10 @@ const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PREFIX = /^[A-Z0-9][A-Z0-9/_-]{0,11}$/;
 const keyOf = (prefix) => `memberCode:${prefix}`;
 
-async function codeFormat(organizationId, session) {
-  const org = await Organization.findById(organizationId).select("memberCodePrefix memberCodeDigits").session(session || null).lean();
+// Organizations live in the shared database, so this read never joins the caller's transaction: for an
+// organization with its own database that session belongs to another client and MongoDB refuses it.
+async function codeFormat(organizationId) {
+  const org = await Organization.findById(organizationId).select("memberCodePrefix memberCodeDigits").lean();
   return { prefix: org?.memberCodePrefix ?? "ID-", digits: org?.memberCodeDigits || 4 };
 }
 
@@ -37,7 +39,7 @@ async function seededCounter(organizationId, prefix, session) {
 // already holds is skipped. Inside a transaction (`session`) a failed creation also rolls the counter
 // back, so no number is lost.
 async function nextMemberCode(organizationId, { session } = {}) {
-  const { prefix, digits } = await codeFormat(organizationId, session);
+  const { prefix, digits } = await codeFormat(organizationId);
   await seededCounter(organizationId, prefix, session);
   for (let attempt = 0; attempt < 1000; attempt += 1) {
     const { seq } = await AcademyCounter.findOneAndUpdate({ organizationId, key: keyOf(prefix) }, { $inc: { seq: 1 } }, { new: true, upsert: true, session });
