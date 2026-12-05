@@ -317,6 +317,29 @@ router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teac
   return res.json(saved);
 }));
 
+// Certificate given / not given. Any staff member of the academy may record it. Given makes the student
+// inactive and signs them out; "not given" only corrects the record, and reactivating stays an admin's choice.
+router.put("/:id/certificate", asyncHandler(async (req, res) => {
+  const certificate = req.body.certificate;
+  if (!["given", "not_given"].includes(certificate)) throw httpError(400, "Certificate must be given or not_given");
+  if (req.user.role === "student") throw httpError(403, "Only staff can update a certificate");
+  if (!isObjectId(req.params.id)) throw httpError(404, "User not found");
+  const target = await User.findById(req.params.id);
+  if (!target || target.role !== "student") throw httpError(404, "Student not found");
+  if (req.user.role !== "superadmin" && String(target.organizationId) !== String(req.user.organizationId)) throw httpError(403, "Access denied");
+  const wasActive = target.isActive;
+  target.certificate = certificate;
+  target.certificateGivenAt = certificate === "given" ? target.certificateGivenAt || new Date() : null;
+  if (certificate === "given" && target.isActive) {
+    target.isActive = false;
+    target.tokenVersion = (target.tokenVersion || 0) + 1;
+  }
+  await target.save();
+  const note = certificate === "given" ? `certificate given${wasActive ? ", account made inactive" : ""}` : "certificate marked not given";
+  await logActivity(req.user._id, target.organizationId, "profile_updated", `${target.username}: ${note}`.slice(0, 500), req.ip);
+  res.json({ _id: target._id, certificate: target.certificate, certificateGivenAt: target.certificateGivenAt, isActive: target.isActive });
+}));
+
 router.put("/:id/location-override", ...roleMiddleware("superadmin", "org_admin", "manager", "teacher"), membersSwitch, asyncHandler(async (req, res) => {
   const { locationRestrictionEnabled } = req.body;
   const value = locationRestrictionEnabled === null || locationRestrictionEnabled === undefined ? null : Boolean(locationRestrictionEnabled);

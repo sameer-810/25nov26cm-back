@@ -299,6 +299,19 @@ describe("reports", () => {
     assert.equal(typeof res.body.absentCount, "number");
   });
 
+  test("the dashboard narrows to one role, and its role breakdown still covers everyone", async () => {
+    const all = (await api.get("/api/dashboard/org?period=daily", { token: w.adminA })).body;
+    const res = await api.get("/api/dashboard/org?period=daily&role=student", { token: w.adminA });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const students = all.roleBreakdown.find((r) => r._id === "student")?.count || 0;
+    assert.ok(students > 0 && students < all.totalMembers);
+    assert.equal(res.body.totalMembers, students);
+    assert.deepEqual(res.body.roleBreakdown, all.roleBreakdown);
+    const drill = await api.get("/api/dashboard/org/drilldown?type=total&role=student", { token: w.adminA });
+    assert.equal(drill.status, 200);
+    assert.ok(drill.body.members.length === students && drill.body.members.every((m) => m.role === "student"));
+  });
+
   test("absence is never counted for a month that has not happened", async () => {
     const res = await api.get("/api/dashboard/org?period=yearly", { token: w.adminA });
     assert.equal(res.status, 200);
@@ -380,5 +393,28 @@ describe("members and notifications", () => {
     assert.equal(missing.status, 404);
     const root = await fetch(`${server.baseUrl}/uploads/package.json`);
     assert.equal(root.status, 404);
+  });
+});
+
+describe("student certificate", () => {
+  test("staff mark it given and the student turns inactive; students and other academies can't", async () => {
+    const stu = await createUser(api, w.adminA, { username: `cert${w.tag}`, firstName: "Cert", lastName: "Student", role: "student" });
+    const put = (token, certificate, id = stu.user._id) => api.put(`/api/users/${id}/certificate`, { token, body: { certificate } });
+    assert.equal((await put(w.s2.token, "given")).status, 403);
+    assert.equal((await put(w.adminB, "given")).status, 403);
+    assert.equal((await put(w.teacher2.token, "maybe")).status, 400);
+    assert.equal((await put(w.adminA, "given", w.teacher1.user._id)).status, 404);
+    assert.equal((await api.get("/api/auth/me", { token: stu.token })).status, 200);
+
+    const given = await put(w.teacher2.token, "given");
+    assert.equal(given.status, 200, JSON.stringify(given.body));
+    assert.equal(given.body.certificate, "given");
+    assert.equal(given.body.isActive, false);
+    assert.ok(given.body.certificateGivenAt);
+    assert.equal((await api.get("/api/auth/me", { token: stu.token })).status, 401);
+
+    const undone = await put(w.adminA, "not_given");
+    assert.equal(undone.body.certificate, "not_given");
+    assert.equal(undone.body.isActive, false, "reactivating stays a separate admin step");
   });
 });

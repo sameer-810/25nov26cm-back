@@ -47,6 +47,9 @@ const userSchema = new mongoose.Schema(
     managerId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     position: { type: String, trim: true, default: "" },
     isActive: { type: Boolean, default: true },
+    // A student's course certificate. Marking it given ends their enrolment: the account turns inactive.
+    certificate: { type: String, enum: ["not_given", "given"], default: "not_given" },
+    certificateGivenAt: { type: Date, default: null },
     mustChangePassword: { type: Boolean, default: false },
     locationRestrictionEnabled: { type: Boolean, default: null },
     assignedTeacher: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

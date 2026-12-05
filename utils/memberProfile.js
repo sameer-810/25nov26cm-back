@@ -41,7 +41,7 @@ async function studentSection(member, admin) {
   };
 }
 
-const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles userId photoUrl isActive createdAt organizationId managerId assignedTeacher "
+const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles userId photoUrl isActive certificate certificateGivenAt createdAt organizationId managerId assignedTeacher "
   + `departmentId position education location studentWhatsapp parentWhatsapp biometricId ${Object.keys(DETAIL_FIELDS).join(" ")}`;
 
 // Who may open whose profile: admins anyone in their organization, managers their team,

@@ -58,7 +58,9 @@ router.get("/org", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHa
 
   // Teachers and managers see only the members they are responsible for.
   const allMembers = await User.find(teamMemberFilter(req.user)).select(MEMBER_FIELDS);
-  let memberIds = allMembers.map((m) => m._id);
+  // ?role=student narrows every figure to that role; the role breakdown always covers everyone.
+  const members = req.query.role ? allMembers.filter((m) => m.role === String(req.query.role)) : allMembers;
+  let memberIds = members.map((m) => m._id);
 
   if (req.query.memberId) {
     if (!isObjectId(String(req.query.memberId))) return res.status(400).json({ message: "Invalid memberId" });
@@ -70,7 +72,7 @@ router.get("/org", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHa
 
   const [{ stats, byDay, workingDays }, pendingLeaves, org, roleBreakdown] = await Promise.all([
     memberAttendanceStats({ organizationId: orgId, memberIds, start, end, today }),
-    Leave.countDocuments({ organizationId: orgId, status: "pending", userId: { $in: allMembers.map((m) => m._id) } }),
+    Leave.countDocuments({ organizationId: orgId, status: "pending", userId: { $in: members.map((m) => m._id) } }),
     Organization.findById(orgId),
     User.aggregate([
       { $match: { _id: { $in: allMembers.map((m) => m._id) } } },
@@ -104,7 +106,7 @@ router.get("/org", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHa
   }
 
   return res.json({
-    totalMembers: allMembers.length,
+    totalMembers: members.length,
     presentCount: totals.present + totals.late + totals.halfDay,
     absentCount: totals.absent,
     lateCount: totals.late,
@@ -140,7 +142,8 @@ router.get("/org/drilldown", ...roleMiddleware("org_admin", "manager", "teacher"
     return res.status(400).json({ message: "Date range cannot exceed one year" });
   }
 
-  const members = await User.find(teamMemberFilter(req.user)).select(MEMBER_FIELDS);
+  const members = (await User.find(teamMemberFilter(req.user)).select(MEMBER_FIELDS))
+    .filter((m) => !req.query.role || m.role === String(req.query.role));
   const memberIds = members.map((m) => m._id);
   const base = { type, startDate, endDate };
 
