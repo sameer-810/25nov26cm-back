@@ -17,11 +17,11 @@ const hasMemberFeature = (user, feature) => can(user, feature);
 // The organization's logo and name for the top bar (changing them is admin-only in the route).
 const MEMBER_ALWAYS = ["/api/auth", "/api/notifications", "/api/assistant", "/api/tickets", "/api/organizations/my/branding"];
 // Areas whose permission is checked inside the route (no `paths` in utils/permissions.js),
-// opened to a member when the switch is on. The route still limits what they see.
+// opened to a member when the switch (any one of a list) is on. The route still limits what they see.
 // Attendance also opens what its check-in card reads: today's status, and the organization's
 // location rule (changing organization settings stays admin-only in the route).
 const MEMBER_AREAS = {
-  "/api/users": "members", "/api/enquiries": "crm", "/api/performance": "performanceReports", "/api/batches": "batches", "/api/courses": "syllabus",
+  "/api/users": ["members", "editStudents"], "/api/students": ["allStudents", "assignStudents"], "/api/members": "allStudents", "/api/enquiries": "crm", "/api/performance": "performanceReports", "/api/batches": "batches", "/api/courses": "syllabus",
   "/api/dashboard/personal": "attendance", "/api/organizations/my": "attendance",
 };
 
@@ -30,7 +30,7 @@ function memberMayUse(user, url) {
   const under = (prefix) => path === prefix || path.startsWith(`${prefix}/`);
   if (MEMBER_ALWAYS.some(under)) return true;
   const area = Object.keys(MEMBER_AREAS).find(under);
-  if (area) return can(user, MEMBER_AREAS[area]);
+  if (area) return [MEMBER_AREAS[area]].flat().some((key) => can(user, key));
   const spec = permissionFor(path);
   return !!spec && can(user, spec.key);
 }

@@ -186,3 +186,24 @@ describe("Lectures follow the batch", () => {
     assert.equal((await api.get(`/api/lectures/${theirs._id}`, { token: w.adminB })).status, 404);
   });
 });
+
+describe("bulk courses", () => {
+  test("many courses are created at once; existing, repeated and untitled rows are skipped", async () => {
+    await ok(api.post("/api/courses", { token: w.adminA, body: { title: `Existing ${w.tag}` } }), 201);
+    const res = await ok(api.post("/api/courses/bulk", { token: w.adminA, body: { courses: [
+      { title: `Bulk One ${w.tag}`, duration: "3 months", description: "First" },
+      { title: `existing ${w.tag}` },
+      { title: `Bulk Two ${w.tag}` },
+      { title: `BULK ONE ${w.tag}` },
+      { title: "  " },
+    ] } }), 201);
+    assert.equal(res.created, 2);
+    assert.deepEqual(res.skipped.map((s) => [s.row, s.reason]), [[2, "Already exists"], [4, "Already exists"], [5, "No title"]]);
+    const list = await ok(api.get("/api/courses", { token: w.adminA }));
+    const one = list.find((c) => c.title === `Bulk One ${w.tag}`);
+    assert.equal(one.duration, "3 months");
+    assert.equal(one.description, "First");
+    assert.equal((await api.post("/api/courses/bulk", { token: w.s1.token, body: { courses: [{ title: "x" }] } })).status, 403);
+    assert.equal((await api.post("/api/courses/bulk", { token: w.adminA, body: { courses: [] } })).status, 400);
+  });
+});

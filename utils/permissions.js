@@ -52,6 +52,11 @@ const CHILDREN = [
   { key: "allBatches", module: "academy", label: "All Batches", hint: "See every batch and its syllabus, not only the ones they teach", feature: "lectures", academyOnly: true, defaults: [], grant: ["teacher"], requires: "lectures" },
   { key: "studentProgress", module: "academy", label: "Student Progress", hint: "Teachers: their students' progress and reports. Students: their own", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/progress"] },
   { key: "allStudentProgress", module: "academy", label: "Other Students' Progress", hint: "Progress of every student, not only their own batches", feature: "lectures", academyOnly: true, defaults: ["manager"], grant: ["teacher"], requires: "studentProgress" },
+  // Students: seeing them and managing them are separate switches. Teachers always see the students of
+  // their own batches and the ones assigned to them. Deleting a student or changing their role stays with admins.
+  { key: "allStudents", module: "academy", label: "All Students", hint: "View all students across batches, courses and teachers", academyOnly: true, defaults: ["manager"], grant: ["teacher", "employee", "member"] },
+  { key: "assignStudents", module: "academy", label: "Assign Students", hint: "Add the students they see to batches and give them a teacher", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"] },
+  { key: "editStudents", module: "academy", label: "Edit Students", hint: "Change the details of the students they see (not their role, permissions or account)", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"] },
   { key: "fees", module: "academy", label: "Fees", hint: "Fee plans, invoices and payments", feature: "fees", academyOnly: true, defaults: ["manager", "student"], grant: [], paths: ["/api/fees"] },
   { key: "admissions", module: "academy", label: "Admissions", hint: "Applications and enrolment", feature: "admissions", academyOnly: true, defaults: ["manager"], grant: [], paths: ["/api/admissions"] },
 

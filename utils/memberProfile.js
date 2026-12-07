@@ -45,7 +45,7 @@ const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles 
   + `departmentId position education location studentWhatsapp parentWhatsapp biometricId ${Object.keys(DETAIL_FIELDS).join(" ")}`;
 
 // Who may open whose profile: admins anyone in their organization, managers their team,
-// teachers their students, and everyone themselves (utils/team.js, utils/academy/progress.js).
+// teachers their students, staff with All Students any student, and everyone themselves (utils/team.js, utils/academy/progress.js).
 async function loadMember(viewer, memberId) {
   if (!isObjectId(String(memberId))) throw httpError(404, "Member not found");
   const member = await User.findOne({ _id: String(memberId), organizationId: viewer.organizationId }).select(PROFILE_FIELDS).populate("organizationId", "name type")
@@ -53,6 +53,8 @@ async function loadMember(viewer, memberId) {
   if (!member) throw httpError(404, "Member not found");
   if (String(member._id) === String(viewer._id) || viewer.role === "org_admin") return member;
   if (viewer.role === "manager" && await User.exists({ _id: member._id, ...teamMemberFilter(viewer, { includeInactive: true }) })) return member;
+  // "All Students" opens every student's profile to staff (utils/academy/studentAccess.js).
+  if (member.role === "student" && viewer.role !== "student" && can(viewer, "allStudents")) return member;
   if (viewer.role === "teacher" && member.role === "student") {
     const visible = await visibleStudentIds(viewer);
     if (!visible || visible.some((id) => String(id) === String(member._id))) return member;

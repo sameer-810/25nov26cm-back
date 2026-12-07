@@ -17,6 +17,7 @@ const {
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
 const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
+const { canEditStudents, assertVisibleStudents } = require("../utils/academy/studentAccess");
 const { importMembers } = require("../utils/memberImport");
 const { importStudents } = require("../utils/studentImport");
 
@@ -158,8 +159,34 @@ async function loadManagedUser(req) {
   return target;
 }
 
-router.put("/:id", ...roleMiddleware("superadmin", "org_admin", "manager", "teacher"), membersSwitch, asyncHandler(async (req, res) => {
-  const target = await loadManagedUser(req);
+// "Edit Students" (utils/academy/studentAccess.js) lets someone outside the roles that manage members
+// change the details of a student they can see. Role, permissions, password and account state stay out of reach.
+const STUDENT_DETAIL_KEYS = new Set(["firstName", "lastName", "email", "phone", "studentWhatsapp", "parentWhatsapp", "education", "location", ...Object.keys(PROFILE_FIELDS)]);
+const EDIT_ROLES = ["superadmin", "org_admin", "manager", "teacher"];
+
+async function loadEditTarget(req) {
+  const { user } = req;
+  const managesMembers = EDIT_ROLES.includes(user.role) && (["superadmin", "org_admin"].includes(user.role) || can(user, "members"));
+  if (managesMembers) {
+    try {
+      return await loadManagedUser(req);
+    } catch (err) {
+      if (err.statusCode !== 403 || !canEditStudents(user)) throw err;
+    }
+  } else if (!canEditStudents(user)) {
+    throw httpError(403, EDIT_ROLES.includes(user.role) ? "Ask your admin for access to Members" : "Insufficient permissions");
+  }
+  const other = Object.keys(req.body).filter((key) => !STUDENT_DETAIL_KEYS.has(key));
+  if (other.length) throw httpError(403, `Edit Students covers a student's details only, not: ${other.join(", ")}`);
+  if (!isObjectId(req.params.id)) throw httpError(404, "User not found");
+  const target = await User.findOne({ _id: req.params.id, organizationId: user.organizationId, role: "student" });
+  if (!target) throw httpError(404, "User not found");
+  await assertVisibleStudents(user, [target._id]);
+  return target;
+}
+
+router.put("/:id", asyncHandler(async (req, res) => {
+  const target = await loadEditTarget(req);
   const { role: actorRole } = req.user;
   const targetOrgId = target.organizationId;
   const isSelf = String(target._id) === String(req.user._id);

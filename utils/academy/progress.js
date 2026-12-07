@@ -33,15 +33,20 @@ async function lectureTopics(lecture) {
 
 // Admins and managers see every student; teachers see the students of the batches they teach
 // and the students assigned to them, unless they have the All Student Progress permission.
-async function visibleStudentIds(user) {
-  if (user.role === "student") return [user._id];
-  if (user.role === "org_admin" || user.role === "manager" || can(user, "allStudentProgress")) return null; // everyone in the organization
-  if (user.role !== "teacher") return [];
+// A teacher's own students: those in the batches they teach, and those assigned to them.
+async function teacherStudentIds(user) {
   const [batchStudents, assigned] = await Promise.all([
     Batch.find({ organizationId: user.organizationId, teacherId: user._id, isActive: true }).distinct("students"),
     User.find({ organizationId: user.organizationId, role: "student", assignedTeacher: user._id }).distinct("_id"),
   ]);
   return [...batchStudents, ...assigned];
+}
+
+async function visibleStudentIds(user) {
+  if (user.role === "student") return [user._id];
+  if (user.role === "org_admin" || user.role === "manager" || can(user, "allStudentProgress")) return null; // everyone in the organization
+  if (user.role !== "teacher") return [];
+  return teacherStudentIds(user);
 }
 
 async function loadStudent(user, studentId) {
@@ -305,7 +310,7 @@ async function pendingRecoveryCount(organizationId) {
   return found ? StudentTopic.countDocuments(found.filter) : 0;
 }
 
-module.exports = {
+module.exports = { teacherStudentIds,
   coveredIds, lectureTopics, resyncLectureTopics, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveries, pendingRecoveryCount,
   lectureStudentIds, checkInsFor, note, nameOf,
 };

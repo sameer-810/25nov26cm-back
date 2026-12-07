@@ -113,6 +113,33 @@ router.post("/", ...roleMiddleware("org_admin", "teacher"), asyncHandler(async (
   return res.status(201).json(course);
 }));
 
+// Many courses at once, e.g. pasted from a spreadsheet. A title the academy already has (any case),
+// or one repeated in the list, is skipped and reported, never created twice.
+router.post("/bulk", ...roleMiddleware("org_admin", "teacher"), asyncHandler(async (req, res) => {
+  const rows = Array.isArray(req.body.courses) ? req.body.courses : [];
+  if (!rows.length) return res.status(400).json({ message: "Add at least one course" });
+  if (rows.length > 500) return res.status(400).json({ message: "Up to 500 courses at a time" });
+  const existing = await Course.find({ organizationId: req.user.organizationId, isActive: true }).select("title").lean();
+  const taken = new Set(existing.map((c) => c.title.trim().toLowerCase()));
+  const docs = [];
+  const skipped = [];
+  rows.forEach((row, i) => {
+    const title = String(row?.title || "").trim().slice(0, 200);
+    if (!title) return skipped.push({ row: i + 1, title: "", reason: "No title" });
+    if (taken.has(title.toLowerCase())) return skipped.push({ row: i + 1, title, reason: "Already exists" });
+    taken.add(title.toLowerCase());
+    docs.push({
+      organizationId: req.user.organizationId,
+      title,
+      description: String(row.description || "").slice(0, 2000),
+      duration: String(row.duration || "").trim().slice(0, 100),
+      createdBy: req.user._id,
+    });
+  });
+  const created = docs.length ? await Course.insertMany(docs) : [];
+  return res.status(201).json({ created: created.length, skipped });
+}));
+
 // Teachers can edit course details; only org admins can archive a course.
 router.put("/:id", ...roleMiddleware("org_admin", "teacher"), asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Course not found" });
