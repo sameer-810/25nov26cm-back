@@ -114,14 +114,17 @@ describe("an organization's own image storage", { skip }, () => {
 
   test("private files round-trip through the organization's account", async () => {
     assert.equal((await api.put("/api/tenant-storage", { token: w.adminC, body: real() })).status, 200);
-    const form = pngForm("invoice", "receipt.png");
-    form.append("type", "Travel");
+    const form = pngForm("attachments", "receipt.png");
+    form.append("title", "Travel");
+    form.append("category", "Travel");
+    form.append("expenseDate", "2026-11-20");
+    form.append("approvers", String(w.manager.user._id));
     form.append("amount", "50");
     form.append("description", "Bus");
     const claim = await api.post("/api/reimbursements", { token: w.e1.token, form });
     assert.equal(claim.status, 201, JSON.stringify(claim.body));
-    assert.ok(claim.body.invoicePublicId.startsWith("t:"));
-    const download = await api.get(`/api/reimbursements/${claim.body._id}/invoice`, { token: w.e1.token });
+    assert.ok(claim.body.files[0].publicId.startsWith("t:"));
+    const download = await api.get(`/api/reimbursements/${claim.body._id}/files/${claim.body.files[0]._id}`, { token: w.e1.token });
     assert.equal(download.status, 200);
     assert.ok(download.raw.equals(PNG));
   });

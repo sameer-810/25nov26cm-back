@@ -11,7 +11,7 @@ const { normalizeEmail, isValidEmail, isObjectId, httpError } = require("../util
 const { requeueBiometricId } = require("../utils/biometricPunches");
 const { profileUpdate, PROFILE_FIELDS } = require("../utils/profileFields");
 const {
-  generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable,
+  generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable, STUDENTS_VIA_ADMISSIONS,
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 } = require("../utils/members");
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
@@ -171,7 +171,8 @@ async function loadEditTarget(req) {
     try {
       return await loadManagedUser(req);
     } catch (err) {
-      if (err.statusCode !== 403 || !canEditStudents(user)) throw err;
+      // Admins never need the student-only fallback; their refusal stands.
+      if (err.statusCode !== 403 || ["superadmin", "org_admin"].includes(user.role) || !canEditStudents(user)) throw err;
     }
   } else if (!canEditStudents(user)) {
     throw httpError(403, EDIT_ROLES.includes(user.role) ? "Ask your admin for access to Members" : "Insufficient permissions");
@@ -230,6 +231,8 @@ router.put("/:id", asyncHandler(async (req, res) => {
       update.roleId = resolved.roleId;
     }
   }
+  // Nobody becomes a student by a role change: students join through Admissions.
+  if (update.role === "student" && target.role !== "student") return res.status(400).json({ message: STUDENTS_VIA_ADMISSIONS });
 
   // More system roles on the same account (utils/roleAccess.js). Admins only, never on themselves.
   let extraRolesChange = "";

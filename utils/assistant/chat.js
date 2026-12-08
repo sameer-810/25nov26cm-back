@@ -8,9 +8,10 @@ const { httpError, isObjectId } = require("../identity");
 const { logActivity } = require("../activityLogger");
 const { createTicket } = require("../tickets/service");
 const { getConfig } = require("../tickets/config");
-const { isConfigured, chat } = require("./provider");
+const { isConfigured } = require("./provider");
 const { retrieve } = require("./knowledge");
 const { loadOrgAssistant, takePlatformAllowance } = require("./orgAssistant");
+const { chatForOrganization } = require("./failover");
 const { matchRecords, readRecords } = require("./records");
 const { resolveAction, resolvePage, catalog } = require("./actions");
 const { systemPrompt, userPrompt, parseReply } = require("./prompt");
@@ -23,6 +24,7 @@ const INJECTION = /ignore (all |your |the )?(previous|above|prior) (instructions
 
 // What the user sees when the AI service fails. The real cause goes to the server log.
 function failedReply(err) {
+  if (err.allKeysFailed) return "None of your organization's Gemini keys can answer right now. Please ask your admin to check AI Assistant → Setup.";
   if (err.status === 401 || err.status === 403 || (err.status === 400 && /api key/i.test(err.detail || "")))
     return "The assistant's Gemini key isn't working. Please ask your admin to check it under AI Assistant → Setup.";
   if (err.status === 404) return "The assistant's AI model isn't available. Please ask your admin to update the assistant settings.";
@@ -75,7 +77,8 @@ const historyTurn = (m) => ({
 
 // Answers one question for the signed-in user. `recordsEnabled` and `features` are the organization's settings.
 async function ask(user, orgType, input, { recordsEnabled, features, ip }) {
-  const { apiKey, knowledge, enabled, model } = await loadOrgAssistant(user.organizationId);
+  const own = await loadOrgAssistant(user.organizationId);
+  const { apiKey, knowledge, enabled } = own;
   if (!enabled) throw httpError(403, "The AI assistant is turned off for your organization.");
   if (!isConfigured(apiKey)) throw httpError(503, "The assistant isn't set up yet. Please contact your administrator.");
   const question = redact(String(input.message ?? "").trim());
@@ -109,10 +112,10 @@ async function ask(user, orgType, input, { recordsEnabled, features, ip }) {
     const records = recordNames.length ? await readRecords(recordNames, user, ip) : null;
 
     const context = { role: user.role, orgType, features, tools: toolAccessOf(user), permissions: permissionsOf(user) };
-    const result = await chat(systemPrompt({ role: user.role, orgType, categories: categories.map((c) => c.name), ...catalog(context) }), [
+    const result = await chatForOrganization(user.organizationId, own, systemPrompt({ role: user.role, orgType, categories: categories.map((c) => c.name), ...catalog(context) }), [
       ...previous.reverse().map(historyTurn),
       { role: "user", content: userPrompt(question, chunks, records) },
-    ], apiKey, model);
+    ]);
     const reply = parseReply(result.text);
     const actions = [...(Array.isArray(reply.actions) ? reply.actions : []), reply.action]
       .map((draft) => resolveAction(draft, context)).filter(Boolean).slice(0, MAX_DRAFTS);

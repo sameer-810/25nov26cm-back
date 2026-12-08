@@ -137,13 +137,13 @@ describe("Excel member import", () => {
     assert.equal((await api.post("/api/users/import", { token: w.manager.token, body: { rows: row } })).status, 403);
     assert.equal((await api.post("/api/users/import", { token: w.e1.token, body: { rows: row } })).status, 403);
     assert.equal((await api.post("/api/users/import", { token: w.adminC, body: { rows: [] } })).status, 400);
-    // An academy admin can't create a company role, and a student needs Current Education.
+    // The member import never creates students; they come through Admissions.
     const academy = await api.post("/api/users/import", { token: w.adminA, body: { dryRun: true, rows: [
       { ...row[0], role: "student" },
       { ...row[0], username: `stu${w.tag}`, email: `stu${w.tag}@example.test`, role: "Student", education: "Grade 11" },
     ] } });
     assert.equal(academy.status, 200);
-    assert.match(academy.body.failed[0].message, /Current Education/);
-    assert.equal(academy.body.valid, 1);
+    assert.ok(academy.body.failed.length === 2 && academy.body.failed.every((f) => /through Admissions/.test(f.message)));
+    assert.equal(academy.body.valid, 0);
   });
 });

@@ -115,6 +115,8 @@ async function newMemberAccess(actorRole, targetOrgId, resolved, org, input) {
   return { access: state.access, permissionOverrides: state.permissionOverrides, roleIds };
 }
 
+const STUDENTS_VIA_ADMISSIONS = "Students are added through Admissions, not Add Member";
+
 // Current Education is required for students only, and only when it is being set: a student saved
 // before the rule keeps an empty value until someone edits that field.
 function assertEducation(role, education) {
@@ -126,7 +128,9 @@ function assertEducation(role, education) {
 // from server code, never the request. Returns the saved user
 // plus the generated password, which exists only for this call. `dryRun` runs every
 // check and stops before saving: the bulk import's preview.
-async function createMember(actorRole, targetOrgId, input, { session, assignedTeacher, dryRun, userId: givenUserId } = {}) {
+// Students join through Admissions (and the student sheet import that migrates existing students):
+// only those callers pass `asStudent`. Add Member and the member import can't create a student.
+async function createMember(actorRole, targetOrgId, input, { session, assignedTeacher, dryRun, userId: givenUserId, asStudent = false } = {}) {
   const { emailDomain, password, roleId, role } = input;
 
   const username = text(input.username, 64).toLowerCase();
@@ -140,6 +144,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
   if (!isValidEmail(email)) throw httpError(400, "A valid email address is required");
 
   const resolved = await resolveRole({ actorRole, targetOrgId, role, roleId });
+  if (resolved.role === "student" && !asStudent) throw httpError(400, STUDENTS_VIA_ADMISSIONS);
   const org = await Organization.findById(targetOrgId).select("type features").lean();
   const { access, permissionOverrides, roleIds } = await newMemberAccess(actorRole, targetOrgId, resolved, org, input);
   const education = text(input.education);
@@ -204,7 +209,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
   return { user, tempPassword };
 }
 
-module.exports = {
+module.exports = { STUDENTS_VIA_ADMISSIONS,
   generateTempPassword, text, resolveRole, assertOrgMember, assertDepartment, assertEmailAvailable,
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 };

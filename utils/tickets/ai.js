@@ -1,7 +1,8 @@
 const Organization = require("../../models/Organization");
 const TicketEvent = require("../../models/TicketEvent");
 const { httpError } = require("../identity");
-const { isConfigured, chat } = require("../assistant/provider");
+const { isConfigured } = require("../assistant/provider");
+const { chatForOrganization } = require("../assistant/failover");
 const { parseReply } = require("../assistant/prompt");
 const { redact } = require("../assistant/redact");
 const { loadOrgAssistant, takePlatformAllowance } = require("../assistant/orgAssistant");
@@ -43,10 +44,10 @@ async function askAboutTicket(ticket, task) {
   if (!(await aiAvailable(ticket.organizationId))) throw httpError(403, "The assistant isn't available");
   // A reply draft works from public messages only, so internal notes can't end up in it.
   const block = await ticketBlock(ticket, task === "summary");
-  const { apiKey, model } = await loadOrgAssistant(ticket.organizationId);
-  if (!apiKey && !takePlatformAllowance(ticket.organizationId)) throw httpError(429, "Your organization has used its shared AI allowance for this hour");
+  const own = await loadOrgAssistant(ticket.organizationId);
+  if (!own.apiKey && !takePlatformAllowance(ticket.organizationId)) throw httpError(429, "Your organization has used its shared AI allowance for this hour");
   try {
-    const { text } = await chat(SYSTEM, [{ role: "user", content: `${TASKS[task]}\n${block}` }], apiKey, model);
+    const { text } = await chatForOrganization(ticket.organizationId, own, SYSTEM, [{ role: "user", content: `${TASKS[task]}\n${block}` }]);
     return parseReply(text).answer.slice(0, 20000);
   } catch (err) {
     console.error("Ticket assistant error:", err.message);

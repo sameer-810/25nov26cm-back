@@ -19,6 +19,8 @@ const { getOrgToday } = require("./orgTime");
 const Leave = require("../models/Leave");
 const { PROFILE_FIELDS: DETAIL_FIELDS } = require("./profileFields");
 const Batch = require("../models/Batch");
+const Course = require("../models/Course");
+const { assignmentHistory } = require("./academy/batchMembership");
 const StudentImport = require("../models/StudentImport");
 const { missingDetails, isPlaceholderEmail } = require("./studentImport");
 
@@ -27,21 +29,42 @@ const STUDENT_DETAILS = ["Full name", "Contact", "Email", "Course", "Joining dat
 // A student's academic details, which details are still missing, and, for admins, what the student
 // import read for them (original cells, columns it had no field for, warnings). Passwords never.
 async function studentSection(member, admin) {
-  const [batches, imported] = await Promise.all([
-    Batch.find({ organizationId: member.organizationId?._id || member.organizationId, students: member._id, isActive: { $ne: false } })
-      .select("batchName status courseId").populate("courseId", "title").sort({ createdAt: -1 }).limit(50).lean(),
+  const organizationId = member.organizationId?._id || member.organizationId;
+  const [batches, enrolled, history, imported] = await Promise.all([
+    Batch.find({ organizationId, students: member._id })
+      .select("batchName status courseId teacherId startDate endDate isActive").populate("courseId", "title").populate("teacherId", "firstName lastName")
+      .sort({ startDate: -1 }).limit(50).lean(),
+    Course.find({ organizationId, _id: { $in: member.courseIds || [] } }).select("title").lean(),
+    assignmentHistory(organizationId, member._id),
     admin ? StudentImport.findOne({ studentId: member._id }).select("fileName row original extra warnings timesImported createdAt updatedAt").lean() : null,
   ]);
   const missing = missingDetails(member);
+  const rows = batches.map((b) => ({
+    _id: b._id, batchName: b.batchName, courseId: b.courseId?._id || null, course: b.courseId?.title || "",
+    status: b.isActive === false ? "archived" : b.status || "",
+    teacher: b.teacherId ? `${b.teacherId.firstName} ${b.teacherId.lastName}`.trim() : "",
+    startDate: b.startDate || "", endDate: b.endDate || "",
+  }));
+  // Enrolled courses plus the courses of their batches. A course's status is its most current batch's.
+  const courses = new Map(enrolled.map((c) => [String(c._id), { _id: c._id, title: c.title, enrolled: true }]));
+  for (const row of rows) {
+    if (row.courseId && !courses.has(String(row.courseId))) courses.set(String(row.courseId), { _id: row.courseId, title: row.course, enrolled: false });
+  }
+  for (const course of courses.values()) {
+    const statuses = rows.filter((r) => String(r.courseId) === String(course._id)).map((r) => r.status);
+    course.status = ["active", "upcoming", "completed", "cancelled", "archived"].find((s) => statuses.includes(s)) || "no batch yet";
+  }
   return {
-    batches: batches.map((b) => ({ _id: b._id, batchName: b.batchName, course: b.courseId?.title || "", status: b.status || "" })),
+    batches: rows,
+    courses: [...courses.values()],
+    history,
     missing,
     completion: Math.round(((STUDENT_DETAILS.length - missing.length) / STUDENT_DETAILS.length) * 100),
     import: imported || null,
   };
 }
 
-const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles userId photoUrl isActive certificate certificateGivenAt createdAt organizationId managerId assignedTeacher "
+const PROFILE_FIELDS = "firstName lastName username email phone role extraRoles userId photoUrl isActive certificate certificateGivenAt courseIds createdAt organizationId managerId assignedTeacher "
   + `departmentId position education location studentWhatsapp parentWhatsapp biometricId ${Object.keys(DETAIL_FIELDS).join(" ")}`;
 
 // Who may open whose profile: admins anyone in their organization, managers their team,

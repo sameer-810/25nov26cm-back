@@ -27,7 +27,8 @@ async function post(url, body, timeoutMs, apiKey, retry = true) {
   return res.json();
 }
 
-async function chat({ system, messages, model, maxTokens, temperature, timeoutMs, apiKey }) {
+// `retry`: false when another key is waiting, so failover isn't delayed by a second try on this one.
+async function chat({ system, messages, model, maxTokens, temperature, timeoutMs, apiKey, retry = true }) {
   const generationConfig = { maxOutputTokens: maxTokens, temperature, responseMimeType: "application/json" };
   // Gemini 3 models think before answering; a low level keeps replies fast and cheap.
   if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
@@ -35,7 +36,7 @@ async function chat({ system, messages, model, maxTokens, temperature, timeoutMs
     systemInstruction: { parts: [{ text: system }] },
     contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
     generationConfig,
-  }, timeoutMs, apiKey);
+  }, timeoutMs, apiKey, retry);
   const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
   if (!text) throw Object.assign(new Error("Gemini returned no text"), { detail: `finishReason ${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "unknown"}` });
   return {
@@ -52,9 +53,24 @@ async function embed(text, { model, timeoutMs }) {
 }
 
 // True when Google accepts the key. Lists models, which costs nothing.
+// { ok } plus, when Google refuses, the reason in plain words: an invalid or expired key, the API
+// switched off for the key's project, or the quota used up are fixed in different places.
 async function verifyKey(apiKey, timeoutMs) {
   const res = await fetch(`${BASE}?pageSize=1`, { headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(timeoutMs) });
-  return res.ok;
+  if (res.ok) return { ok: true };
+  const data = await res.json().catch(() => null);
+  const detail = detailOf(data, apiKey);
+  // A server error or a used-up quota passes; anything else stays wrong until the key is replaced.
+  const refused = (message) => ({ ok: false, message, rejected: res.status < 500 && res.status !== 429 });
+  const reasons = JSON.stringify(data?.error?.details || []);
+  console.warn(`[assistant] Gemini key check failed: ${res.status} ${detail}`);
+  if (/expired/i.test(detail)) return refused("This key has expired. Create a new key in Google AI Studio and save it here.");
+  if (/API_KEY_INVALID|not valid/i.test(reasons + detail)) return refused("Google says this key is not valid. Copy it again from Google AI Studio, or create a new one.");
+  if (/SERVICE_DISABLED|has not been used|is disabled/i.test(reasons + detail)) return refused("The Gemini API is switched off for this key's Google Cloud project. Enable the Generative Language API there, or create a key in Google AI Studio.");
+  if (res.status === 429) return refused("This key has used up its Gemini quota for now. Wait, or raise the quota in Google AI Studio.");
+  if (res.status === 403) return refused("Google refused this key (it may be restricted to other APIs, apps or IP addresses). Check the key's restrictions in Google Cloud.");
+  if (res.status >= 500) return refused("Gemini is having trouble right now. Try again in a few minutes.");
+  return refused(`Google did not accept this key (error ${res.status}). Check it and try again.`);
 }
 
 // Gemini text models this key can call, newest names first. Speech, image and live models are left out.

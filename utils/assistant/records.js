@@ -62,10 +62,10 @@ const READERS = {
   },
   reimbursement: {
     pattern: /reimburs|\bclaims?\b|expense|\b(kharcha|kharch)\b|दावा|खर्च|خرچ/i,
-    allowed: (role, orgType) => orgType === "company" && ["employee", "manager", "org_admin"].includes(role),
+    allowed: (role) => !["superadmin", "student"].includes(role),
     async read(user) {
-      const rows = await Reimbursement.find({ userId: user._id, organizationId: user.organizationId }).select("type amount status createdAt").sort({ createdAt: -1 }).limit(5).lean();
-      return rows.map(({ type, amount, status, createdAt }) => ({ type, amount, status, submitted: createdAt }));
+      const rows = await Reimbursement.find({ userId: user._id, organizationId: user.organizationId }).select("requestNo title type amount status createdAt").sort({ createdAt: -1 }).limit(5).lean();
+      return rows.map(({ requestNo, title, type, amount, status, createdAt }) => ({ requestNo, title, category: type, amount, status, submitted: createdAt }));
     },
   },
   time: {

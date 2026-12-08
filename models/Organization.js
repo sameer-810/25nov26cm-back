@@ -78,6 +78,12 @@ const organizationSchema = new mongoose.Schema(
     assistant: {
       apiKey: { type: String, select: false }, // encrypted with utils/leads encrypt()
       apiKeyHint: { type: String, default: "" }, // last four characters, safe to show
+      // Optional backup keys, used in order when the one before can't answer (utils/assistant/failover.js).
+      apiKey2: { type: String, select: false },
+      apiKey3: { type: String, select: false },
+      failover: { type: Boolean, default: true },
+      // Per slot "1".."3": hint, lastUsedAt, lastError, lastErrorAt, rejected, coolUntil, lastTest.
+      keyState: { type: mongoose.Schema.Types.Mixed },
       knowledge: { type: String, maxlength: 40000, select: false },
       knowledgeUpdatedAt: Date,
       // Off: nobody in the organization uses AI (neither its own key nor the platform's).

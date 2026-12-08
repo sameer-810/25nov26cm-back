@@ -242,20 +242,20 @@ describe("company workflows", () => {
 });
 
 describe("handled claims and chat previews", () => {
-  test("a claim stays in the approver's list after they approve it", async () => {
+  test("a claim stays in the approver's list after they mark it paid", async () => {
     const form = new FormData();
-    form.set("type", "food"); form.set("amount", "100"); form.set("description", "Lunch");
-    form.set("assignedTo", String(w.manager.user._id));
+    form.set("title", "Team lunch"); form.set("category", "food"); form.set("amount", "100"); form.set("description", "Lunch");
+    form.set("expenseDate", "2026-11-20"); form.set("approvers", String(w.manager.user._id));
     const claim = await api.post("/api/reimbursements", { token: w.e1.token, form });
     assert.equal(claim.status, 201, JSON.stringify(claim.body));
     const id = (claim.body.claim || claim.body)._id;
 
-    const approved = await api.put(`/api/reimbursements/${id}/action`, { token: w.manager.token, body: { action: "approve" } });
+    const approved = await api.post(`/api/reimbursements/${id}/pay`, { token: w.manager.token, body: { paidAt: "2026-11-21T09:00:00Z" } });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const list = await api.get("/api/reimbursements", { token: w.manager.token });
-    assert.ok(list.body.some((c) => c._id === id));
+    assert.ok(list.body.items.some((c) => c._id === id));
     const stranger = await api.get("/api/reimbursements", { token: w.e2.token });
-    assert.ok(!stranger.body.some((c) => c._id === id));
+    assert.ok(!stranger.body.items.some((c) => c._id === id));
   });
 
   test("the conversation list carries the latest message", async () => {
@@ -306,7 +306,8 @@ describe("reports", () => {
     const students = all.roleBreakdown.find((r) => r._id === "student")?.count || 0;
     assert.ok(students > 0 && students < all.totalMembers);
     assert.equal(res.body.totalMembers, students);
-    assert.deepEqual(res.body.roleBreakdown, all.roleBreakdown);
+    const byRole = (list) => [...list].sort((a, b) => a._id.localeCompare(b._id));
+    assert.deepEqual(byRole(res.body.roleBreakdown), byRole(all.roleBreakdown));
     const drill = await api.get("/api/dashboard/org/drilldown?type=total&role=student", { token: w.adminA });
     assert.equal(drill.status, 200);
     assert.ok(drill.body.members.length === students && drill.body.members.every((m) => m.role === "student"));
@@ -375,7 +376,7 @@ describe("members and notifications", () => {
   test("a forced password change needs no current password and returns a new token", async () => {
     const created = await api.post("/api/users", {
       token: w.adminA,
-      body: { username: `force${w.tag}`, email: `force${w.tag}@example.test`, firstName: "F", lastName: "C", role: "student", education: "Grade 12" },
+      body: { username: `force${w.tag}`, email: `force${w.tag}@example.test`, firstName: "F", lastName: "C", role: "teacher" },
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const login = await api.post("/api/auth/login", { body: { username: `force${w.tag}`, password: created.body.tempPassword } });

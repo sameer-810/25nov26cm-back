@@ -33,10 +33,10 @@ async function chatSettings() {
 }
 
 // `model`: the organization's choice for its own key; otherwise the platform setting.
-async function chat(system, messages, apiKey, model) {
+async function chat(system, messages, apiKey, model, { retry = true } = {}) {
   const settings = await chatSettings();
   if (apiKey && model) settings.model = model;
-  const result = await provider(apiKey).chat({ system, messages, ...settings, apiKey });
+  const result = await provider(apiKey).chat({ system, messages, ...settings, apiKey, retry });
   return { ...result, model: settings.model };
 }
 
@@ -46,11 +46,13 @@ async function listModels(apiKey) {
 }
 
 // Asks Google whether the key works before an organization saves it.
+// { ok, message }. A timeout or network failure is not the key's fault, and says so.
 async function verifyKey(apiKey) {
   try {
     return await provider(apiKey).verifyKey(apiKey, timeoutMs());
-  } catch {
-    return false;
+  } catch (err) {
+    console.warn(`[assistant] Gemini key check could not reach Google: ${err.name}`);
+    return { ok: false, message: err.name === "TimeoutError" ? "Google did not answer in time. Try again in a minute." : "The server could not reach Google. Try again in a minute." };
   }
 }
 

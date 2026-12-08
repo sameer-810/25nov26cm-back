@@ -1,5 +1,6 @@
 const Organization = require("../../models/Organization");
 const { encrypt, decrypt } = require("../leads");
+const { SLOTS, FIELDS, order } = require("./failover");
 
 const MIN_WORDS = 100;
 const MAX_WORDS = 3500;
@@ -7,21 +8,29 @@ const MAX_WORDS = 3500;
 const wordCount = (text) => (String(text || "").trim().match(/\S+/g) || []).length;
 const sealKey = (apiKey) => encrypt({ apiKey });
 
-// The organization's own Gemini key and product knowledge, read only on the server.
+// The organization's own Gemini keys and product knowledge, read only on the server.
 // A key that no longer decrypts (SESSION_SECRET rotated) counts as no key.
+// `keys`: saved keys in priority order; `apiKey`: the one the next request would use.
 async function loadOrgAssistant(organizationId) {
-  if (!organizationId) return { apiKey: null, knowledge: "", enabled: true, model: "" };
-  const org = await Organization.findById(organizationId).select("+assistant.apiKey +assistant.knowledge assistant.enabled assistant.model").lean();
-  let apiKey = null;
-  if (org?.assistant?.apiKey) {
+  if (!organizationId) return { apiKey: null, keys: [], keyState: {}, failover: true, knowledge: "", enabled: true, model: "" };
+  const org = await Organization.findById(organizationId)
+    .select("+assistant.apiKey +assistant.apiKey2 +assistant.apiKey3 +assistant.knowledge assistant.enabled assistant.model assistant.failover assistant.keyState").lean();
+  const a = org?.assistant || {};
+  const keys = [];
+  for (const slot of SLOTS) {
+    if (!a[FIELDS[slot]]) continue;
     try {
-      apiKey = decrypt(org.assistant.apiKey).apiKey || null;
+      const { apiKey } = decrypt(a[FIELDS[slot]]);
+      if (apiKey) keys.push({ slot, apiKey });
     } catch {
-      console.error("Assistant key for organization", String(organizationId), "could not be decrypted");
+      console.error("Assistant key", slot, "for organization", String(organizationId), "could not be decrypted");
     }
   }
-  // The organization's model applies only to its own key; the platform key uses the platform's model.
-  return { apiKey, knowledge: org?.assistant?.knowledge || "", enabled: org?.assistant?.enabled !== false, model: apiKey ? org?.assistant?.model || "" : "" };
+  const failover = a.failover !== false;
+  const keyState = a.keyState || {};
+  const apiKey = (order(keys, keyState, failover)[0] || keys[0])?.apiKey || null;
+  // The organization's model applies only to its own keys; the platform key uses the platform's model.
+  return { apiKey, keys, keyState, failover, knowledge: a.knowledge || "", enabled: a.enabled !== false, model: apiKey ? a.model || "" : "" };
 }
 
 // Organizations without their own key share the platform key. Each gets an hourly allowance so one

@@ -37,7 +37,7 @@ const requireMember = (req) => {
 
 router.get("/status", asyncHandler(async (req, res) => {
   const academyOnly = /MCQ/;
-  const companyOnly = /reimbursement|salary|time tracking/i;
+  const companyOnly = /salary|time tracking/i;
   const type = req.organization?.type;
   const suggestions = (SUGGESTIONS[req.user.role] || []).filter((q) => !(type === "company" && academyOnly.test(q)) && !(type === "academy" && companyOnly.test(q)));
   const { apiKey, enabled } = await loadOrgAssistant(req.user.organizationId);

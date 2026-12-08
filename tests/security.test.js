@@ -18,13 +18,15 @@ after(async () => {
 
 const pdfBlob = () => new Blob([Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")], { type: "application/pdf" });
 
-function claimForm({ file, name = "invoice.pdf", amount = "250", managerId } = {}) {
+function claimForm({ file, name = "invoice.pdf", amount = "250", approver } = {}) {
   const form = new FormData();
-  form.append("type", "Travel");
+  form.append("title", "Client visit");
+  form.append("category", "Travel");
   form.append("amount", amount);
+  form.append("expenseDate", "2026-11-20");
   form.append("description", "Taxi to the client site");
-  if (managerId) form.append("managerId", managerId);
-  if (file) form.append("invoice", file, name);
+  if (approver) form.append("approvers", JSON.stringify([approver]));
+  if (file) form.append("attachments", file, name);
   return form;
 }
 
@@ -207,45 +209,48 @@ describe("leave workflow integrity", () => {
 describe("reimbursement authorization", () => {
   // Invoices go to the run's own Cloudinary folder, removed by server.stop().
   let claimId;
+  let fileId;
 
-  test("claims work only in company organizations", async () => {
-    const res = await api.post("/api/reimbursements", { token: w.s1.token, form: claimForm() });
+  test("students can't raise requests", async () => {
+    const res = await api.post("/api/reimbursements", { token: w.s1.token, form: claimForm({ approver: w.teacher1.user._id }) });
     assert.equal(res.status, 403);
   });
 
   test("an employee can submit a claim with a valid PDF", async () => {
-    const res = await api.post("/api/reimbursements", { token: w.e1.token, form: claimForm({ file: pdfBlob() }) });
+    const res = await api.post("/api/reimbursements", { token: w.e1.token, form: claimForm({ file: pdfBlob(), approver: w.manager.user._id }) });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     claimId = res.body._id;
-    assert.equal(res.body.status, "pending_manager");
-    assert.ok(res.body.assignedTo);
+    fileId = res.body.files[0]._id;
+    assert.equal(res.body.status, "pending");
+    assert.deepEqual(res.body.approvers, [w.manager.user._id]);
   });
 
   test("a file that is not really a PDF is rejected", async () => {
     const fake = new Blob([Buffer.from("<html><script>alert(1)</script></html>")], { type: "application/pdf" });
-    const res = await api.post("/api/reimbursements", { token: w.e1.token, form: claimForm({ file: fake }) });
+    const res = await api.post("/api/reimbursements", { token: w.e1.token, form: claimForm({ file: fake, approver: w.manager.user._id }) });
     assert.equal(res.status, 400);
   });
 
   test("an unauthorized submitter leaves no file behind", async () => {
     const before = await api.get("/api/reimbursements", { token: w.e1.token });
-    const res = await api.post("/api/reimbursements", { token: w.s1.token, form: claimForm({ file: pdfBlob() }) });
+    const res = await api.post("/api/reimbursements", { token: w.s1.token, form: claimForm({ file: pdfBlob(), approver: w.teacher1.user._id }) });
     assert.equal(res.status, 403);
     const after = await api.get("/api/reimbursements", { token: w.e1.token });
-    assert.equal(after.body.length, before.body.length);
+    assert.equal(after.body.total, before.body.total);
   });
 
   test("employees cannot approve claims, including their own", async () => {
-    const own = await api.put(`/api/reimbursements/${claimId}/action`, { token: w.e1.token, body: { action: "approve" } });
+    const pay = { paidAt: "2026-11-21T10:00:00Z" };
+    const own = await api.post(`/api/reimbursements/${claimId}/pay`, { token: w.e1.token, body: pay });
     assert.equal(own.status, 403);
-    const peer = await api.put(`/api/reimbursements/${claimId}/action`, { token: w.e2.token, body: { action: "approve" } });
+    const peer = await api.post(`/api/reimbursements/${claimId}/pay`, { token: w.e2.token, body: pay });
     assert.equal(peer.status, 403);
   });
 
   test("another employee cannot download the invoice, the owner and approver can", async () => {
-    const stranger = await api.get(`/api/reimbursements/${claimId}/invoice`, { token: w.e2.token });
+    const stranger = await api.get(`/api/reimbursements/${claimId}/files/${fileId}`, { token: w.e2.token });
     assert.ok([403, 404].includes(stranger.status), `got ${stranger.status}`);
-    const owner = await api.get(`/api/reimbursements/${claimId}/invoice`, { token: w.e1.token });
+    const owner = await api.get(`/api/reimbursements/${claimId}/files/${fileId}`, { token: w.e1.token });
     assert.equal(owner.status, 200);
     assert.ok(owner.raw.toString("latin1").startsWith("%PDF"));
   });
@@ -255,16 +260,14 @@ describe("reimbursement authorization", () => {
     assert.equal(res.status, 404);
   });
 
-  test("the approval chain is enforced and each step happens once", async () => {
-    const mgr = await api.put(`/api/reimbursements/${claimId}/action`, { token: w.manager.token, body: { action: "approve" } });
-    assert.equal(mgr.status, 200, JSON.stringify(mgr.body));
-    assert.equal(mgr.body.status, "approved_manager");
-    const again = await api.put(`/api/reimbursements/${claimId}/action`, { token: w.manager.token, body: { action: "approve" } });
+  test("the first decision is final, even for an admin", async () => {
+    const pay = { paidAt: "2026-11-21T10:00:00Z" };
+    const paid = await api.post(`/api/reimbursements/${claimId}/pay`, { token: w.manager.token, body: pay });
+    assert.equal(paid.status, 200, JSON.stringify(paid.body));
+    assert.equal(paid.body.status, "paid");
+    const again = await api.post(`/api/reimbursements/${claimId}/pay`, { token: w.manager.token, body: pay });
     assert.equal(again.status, 409);
-    const final = await api.put(`/api/reimbursements/${claimId}/action`, { token: w.adminC, body: { action: "approve" } });
-    assert.equal(final.status, 200);
-    assert.equal(final.body.status, "approved_final");
-    const reopen = await api.put(`/api/reimbursements/${claimId}/action`, { token: w.adminC, body: { action: "reject" } });
+    const reopen = await api.post(`/api/reimbursements/${claimId}/reject`, { token: w.adminC, body: { reason: "Changed my mind" } });
     assert.equal(reopen.status, 409);
   });
 });
@@ -369,7 +372,7 @@ describe("sessions and credentials", () => {
   test("duplicate emails are refused regardless of case", async () => {
     const res = await api.post("/api/users", {
       token: w.adminA,
-      body: { username: `dup${w.tag}`, email: `S1${w.tag}@Example.Test`, firstName: "D", lastName: "P", role: "student", education: "Grade 12", password: "Passw0rd#12" },
+      body: { username: `dup${w.tag}`, email: `S1${w.tag}@Example.Test`, firstName: "D", lastName: "P", role: "teacher", password: "Passw0rd#12" },
     });
     assert.equal(res.status, 409, JSON.stringify(res.body));
   });

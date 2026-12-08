@@ -4,6 +4,8 @@ const express = require("express");
 const Batch = require("../models/Batch");
 const User = require("../models/User");
 const StudentAssignment = require("../models/StudentAssignment");
+const Course = require("../models/Course");
+const { recordBatchChange, assignmentHistory } = require("../utils/academy/batchMembership");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
@@ -32,15 +34,18 @@ router.get("/options", asyncHandler(async (req, res) => {
   const { user } = req;
   assertDirectoryAccess(user);
   const { organizationId } = user;
-  const [batches, teachers] = await Promise.all([
+  const [batches, teachers, allCourses] = await Promise.all([
     Batch.find({ organizationId, isActive: true, ...batchScope(user) }).select("batchName courseId teacherId").populate("courseId", "title").sort({ batchName: 1 }).lean(),
     User.find({ organizationId, role: "teacher", isActive: true }).select("firstName lastName").sort({ firstName: 1 }).lean(),
+    Course.find({ organizationId, isActive: true }).select("title").sort({ title: 1 }).limit(500).lean(),
   ]);
   const courses = new Map(batches.filter((b) => b.courseId).map((b) => [String(b.courseId._id), { _id: b.courseId._id, title: b.courseId.title }]));
   res.json({
     batches: batches.map((b) => ({ _id: b._id, batchName: b.batchName, course: b.courseId?.title || "" })),
     courses: [...courses.values()].sort((x, y) => x.title.localeCompare(y.title)),
     teachers: teachers.map((t) => ({ _id: t._id, name: name(t) })),
+    // Every course, for enrolling a student before a batch is arranged.
+    allCourses,
   });
 }));
 
@@ -95,8 +100,11 @@ router.get("/", asyncHandler(async (req, res) => {
   });
 }));
 
-// Batch and teacher changes for one or many students. A student already in the batch, or already with
-// that teacher, is left as is, so nothing is assigned twice. Every change goes into the history.
+// Course, batch and teacher changes for one or many students. A student already in the batch, on the
+// course or with that teacher is left as is, so nothing is assigned twice. Every change goes into the
+// history; removing an assignment never removes the student, their attendance or their progress.
+// Body: { studentIds, batchId?, batchAction: add|remove|transfer, fromBatchId?, courseId?,
+//         courseAction: add|remove|change, fromCourseId?, teacherId? (null clears) }
 router.post("/assign", asyncHandler(async (req, res) => {
   const { user } = req;
   if (!canAssignStudents(user)) throw httpError(403, "Ask your admin for the Assign Students permission");
@@ -105,27 +113,62 @@ router.post("/assign", asyncHandler(async (req, res) => {
   if (!ids.length) throw httpError(400, "Choose at least one student");
   if (ids.length > MAX_BULK) throw httpError(400, `Up to ${MAX_BULK} students at a time`);
   if (!ids.every(isObjectId)) throw httpError(400, "Invalid student");
-  const { batchId, batchAction = "add", teacherId } = req.body;
-  if (!batchId && teacherId === undefined) throw httpError(400, "Choose a batch or a teacher");
-  if (!["add", "remove"].includes(batchAction)) throw httpError(400, "batchAction must be add or remove");
+  const { batchId, batchAction = "add", fromBatchId, courseId, courseAction = "add", fromCourseId, teacherId } = req.body;
+  if (!batchId && !courseId && teacherId === undefined) throw httpError(400, "Choose a course, a batch or a teacher");
+  if (!["add", "remove", "transfer"].includes(batchAction)) throw httpError(400, "batchAction must be add, remove or transfer");
+  if (!["add", "remove", "change"].includes(courseAction)) throw httpError(400, "courseAction must be add, remove or change");
 
   const students = await assertVisibleStudents(user, ids);
-  const events = [];
+  // Only a batch this person can see; a teacher without "All Batches" works with their own batches.
+  const loadBatch = async (id) => {
+    if (!isObjectId(String(id))) throw httpError(400, "Choose a batch");
+    const batch = await Batch.findOne({ _id: String(id), organizationId, isActive: true, ...batchScope(user) }).select("students batchName organizationId");
+    if (!batch) throw httpError(404, "Batch not found");
+    return batch;
+  };
+  const loadCourse = async (id) => {
+    if (!isObjectId(String(id))) throw httpError(400, "Choose a course");
+    const course = await Course.findOne({ _id: String(id), organizationId, isActive: true }).select("_id").lean();
+    if (!course) throw httpError(404, "Course not found");
+    return course._id;
+  };
   const result = { added: 0, removed: 0, unchanged: 0, teacherChanged: 0 };
+  let changes = 0;
 
   if (batchId) {
-    if (!isObjectId(String(batchId))) throw httpError(400, "Invalid batch");
-    // Only a batch this person can see; a teacher without "All Batches" works with their own batches.
-    const batch = await Batch.findOne({ _id: String(batchId), organizationId, isActive: true, ...batchScope(user) }).select("students batchName");
-    if (!batch) throw httpError(404, "Batch not found");
+    const batch = await loadBatch(batchId);
+    const source = batchAction === "transfer" ? await loadBatch(fromBatchId) : null;
+    if (source && String(source._id) === String(batch._id)) throw httpError(400, "Choose a different batch to move to");
     const inBatch = new Set(batch.students.map(String));
-    const changing = ids.filter((id) => (batchAction === "add" ? !inBatch.has(id) : inBatch.has(id)));
-    if (changing.length) {
-      await Batch.updateOne({ _id: batch._id }, batchAction === "add" ? { $addToSet: { students: { $each: changing } } } : { $pull: { students: { $in: changing } } });
-    }
-    result[batchAction === "add" ? "added" : "removed"] = changing.length;
-    result.unchanged = ids.length - changing.length;
-    events.push(...changing.map((studentId) => ({ organizationId, studentId, kind: batchAction === "add" ? "batch_added" : "batch_removed", batchId: batch._id, byUserId: user._id })));
+    const inSource = new Set((source?.students || []).map(String));
+    const joining = batchAction === "remove" ? [] : ids.filter((id) => !inBatch.has(id) && (!source || inSource.has(id)));
+    const leaving = batchAction === "remove" ? ids.filter((id) => inBatch.has(id)) : ids.filter((id) => inSource.has(id));
+    // The new batch first, so a failure part-way never leaves a student in neither.
+    if (joining.length) await Batch.updateOne({ _id: batch._id }, { $addToSet: { students: { $each: joining } } });
+    await recordBatchChange(batch, joining, [], user._id);
+    const from = source || batch;
+    if (leaving.length) await Batch.updateOne({ _id: from._id }, { $pull: { students: { $in: leaving } } });
+    await recordBatchChange(from, [], leaving, user._id);
+    result.added = joining.length;
+    result.removed = leaving.length;
+    result.unchanged = ids.length - new Set([...joining, ...leaving]).size;
+    changes += joining.length + leaving.length;
+  }
+
+  if (courseId) {
+    const course = await loadCourse(courseId);
+    const previous = courseAction === "change" ? await loadCourse(fromCourseId) : null;
+    const has = (s, c) => (s.courseIds || []).some((x) => String(x) === String(c));
+    const joining = courseAction === "remove" ? [] : students.filter((s) => !has(s, course)).map((s) => s._id);
+    const old = courseAction === "remove" ? course : previous;
+    const leaving = old ? students.filter((s) => has(s, old)).map((s) => s._id) : [];
+    if (joining.length) await User.updateMany({ _id: { $in: joining } }, { $addToSet: { courseIds: course } });
+    if (leaving.length) await User.updateMany({ _id: { $in: leaving } }, { $pull: { courseIds: old } });
+    const event = (kind, c) => (studentId) => ({ organizationId, studentId, kind, courseId: c, byUserId: user._id });
+    await StudentAssignment.insertMany([...joining.map(event("course_added", course)), ...leaving.map(event("course_removed", old))]);
+    result.coursesAdded = joining.length;
+    result.coursesRemoved = leaving.length;
+    changes += joining.length + leaving.length;
   }
 
   if (teacherId !== undefined) {
@@ -133,16 +176,14 @@ router.post("/assign", asyncHandler(async (req, res) => {
     const changing = students.filter((s) => String(s.assignedTeacher || "") !== String(teacher || ""));
     if (changing.length) await User.updateMany({ _id: { $in: changing.map((s) => s._id) } }, { $set: { assignedTeacher: teacher || null } });
     result.teacherChanged = changing.length;
-    events.push(...changing.map((s) => ({
+    changes += changing.length;
+    await StudentAssignment.insertMany(changing.map((s) => ({
       organizationId, studentId: s._id, kind: teacher ? "teacher_set" : "teacher_cleared",
       teacherId: teacher || undefined, previousTeacherId: s.assignedTeacher || undefined, byUserId: user._id,
     })));
   }
 
-  if (events.length) {
-    await StudentAssignment.insertMany(events);
-    await logActivity(user._id, organizationId, "students_assigned", `${events.length} student assignment change(s)`, req.ip);
-  }
+  if (changes) await logActivity(user._id, organizationId, "students_assigned", `${changes} student assignment change(s)`, req.ip);
   res.json(result);
 }));
 
@@ -151,14 +192,7 @@ router.get("/:id/assignments", asyncHandler(async (req, res) => {
   assertDirectoryAccess(user);
   if (!isObjectId(req.params.id)) throw httpError(404, "Student not found");
   await assertVisibleStudents(user, [req.params.id]);
-  const history = await StudentAssignment.find({ organizationId: user.organizationId, studentId: req.params.id })
-    .sort({ createdAt: -1 }).limit(200)
-    .populate("batchId", "batchName").populate("teacherId", "firstName lastName").populate("previousTeacherId", "firstName lastName").populate("byUserId", "firstName lastName")
-    .lean();
-  res.json(history.map((h) => ({
-    _id: h._id, kind: h.kind, createdAt: h.createdAt,
-    batch: h.batchId?.batchName || "", teacher: name(h.teacherId), previousTeacher: name(h.previousTeacherId), by: name(h.byUserId),
-  })));
+  res.json(await assignmentHistory(user.organizationId, req.params.id));
 }));
 
 module.exports = router;

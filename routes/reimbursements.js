@@ -1,325 +1,364 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const Reimbursement = require("../models/Reimbursement");
+const ReimbursementAudit = require("../models/ReimbursementAudit");
 const ClaimPolicy = require("../models/ClaimPolicy");
 const User = require("../models/User");
-const Organization = require("../models/Organization");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
-const { createNotification } = require("../utils/notifier");
 const { isObjectId, httpError } = require("../utils/identity");
 const { uploadBuffer, destroyAsset, fetchPrivate } = require("../utils/cloudinary");
+const { logActivity } = require("../utils/activityLogger");
+const { can } = require("../utils/permissions");
+const {
+  P, APPROVER_ROLES, OPEN, fullName, mayDecide, visibleQuery, listQuery, totals,
+  readApprovers, nextRequestNo, audit, notifyOnce, money,
+} = require("../utils/reimbursements");
 
 const router = express.Router();
 router.use(authMiddleware);
 
-const SUBMITTER_ROLES = ["employee", "manager", "org_admin"];
-const APPROVER_ROLES = ["manager", "org_admin"];
 const MAX_AMOUNT = 10_000_000;
+const MAX_FILES = 5;
+const PAGE_SIZE = 25;
+const PERSON = "firstName lastName username role";
 
-// Invoices are private: stored on Cloudinary as "authenticated" files that only
-// the backend can read, and streamed through the authorized download route
-// below. Older invoices were files on disk and are still served from there.
+// Attachments are private: stored on Cloudinary as "authenticated" files that only the backend can
+// read, and streamed through the authorized download routes below. Older invoices were files on
+// disk and are still served from there.
 const invoiceDir = path.join(process.cwd(), "private-uploads", "invoices");
 const LEGACY_DIR = path.join(process.cwd(), "uploads");
-const INVOICE_STORAGE = { resourceType: "raw", type: "authenticated" };
+const PRIVATE_FILE = { resourceType: "raw", type: "authenticated" };
 
-const INVOICE_TYPES = {
+const FILE_TYPES = {
   ".pdf": { mime: "application/pdf", magic: [0x25, 0x50, 0x44, 0x46] },
   ".png": { mime: "image/png", magic: [0x89, 0x50, 0x4e, 0x47] },
   ".jpg": { mime: "image/jpeg", magic: [0xff, 0xd8, 0xff] },
   ".jpeg": { mime: "image/jpeg", magic: [0xff, 0xd8, 0xff] },
 };
+const typeOf = (name) => FILE_TYPES[path.extname(name).toLowerCase()];
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 5 * 1024 * 1024, files: MAX_FILES },
   fileFilter: (_req, file, cb) => {
-    const type = INVOICE_TYPES[path.extname(file.originalname).toLowerCase()];
+    const type = typeOf(file.originalname);
     if (type && type.mime === file.mimetype) return cb(null, true);
-    cb(httpError(400, "Invoice must be a PDF, PNG or JPG file"));
+    cb(httpError(400, "Attachments must be PDF, PNG or JPG files"));
   },
-});
+}).fields([{ name: "attachments", maxCount: MAX_FILES }, { name: "invoice", maxCount: 1 }]);
 
-function hasValidSignature(file) {
-  const type = INVOICE_TYPES[path.extname(file.originalname).toLowerCase()];
+const hasValidSignature = (file) => {
+  const type = typeOf(file.originalname);
   return !!type && file.buffer.length >= type.magic.length && type.magic.every((byte, i) => file.buffer[i] === byte);
-}
+};
+const safeName = (name) => path.basename(String(name)).replace(/[^\w.\- ]+/g, "_").slice(0, 100) || "attachment";
 
-// Runs before multer so unauthorized callers never cause a file to be written.
-const requireClaimSubmitter = asyncHandler(async (req, _res, next) => {
-  const org = await Organization.findById(req.user.organizationId).select("type");
-  if (!org || org.type !== "company") throw httpError(403, "Reimbursements only available for company organizations");
-  if (!SUBMITTER_ROLES.includes(req.user.role)) throw httpError(403, "Access denied");
+const notStudent = (user) => user.role !== "student" && user.role !== "superadmin";
+
+// Runs before multer so a caller who may not raise requests never causes a file to be stored.
+const requireCreator = (req, _res, next) => {
+  if (!notStudent(req.user) || !can(req.user, P.create)) return next(httpError(403, "You can't raise reimbursement requests"));
   next();
-});
+};
 
-async function requireCompanyOrg(req) {
-  const org = await Organization.findById(req.user.organizationId).select("type");
-  return !!org && org.type === "company";
+async function loadVisible(req) {
+  const scope = visibleQuery(req.user);
+  if (!scope || !isObjectId(req.params.id)) throw httpError(404, "Request not found");
+  const claim = await Reimbursement.findOne({ _id: req.params.id, ...scope });
+  if (!claim) throw httpError(404, "Request not found");
+  return claim;
 }
 
-// ── Claim Policies ────────────────────────────────────────────────────────────
+const isApprover = (claim, user) => (claim.approvers || []).some((a) => String(a._id || a) === String(user._id))
+  || String(claim.assignedTo?._id || claim.assignedTo || "") === String(user._id);
+// Admins may settle any open request except their own; everyone else only the ones they approve.
+const mayAct = (claim, user, key) => can(user, key) && notStudent(user) && OPEN.includes(claim.status)
+  && String(claim.userId?._id || claim.userId) !== String(user._id) && (user.role === "org_admin" || isApprover(claim, user));
+
+// ── Claim policies ─────────────────────────────────────────────────────────────
 
 router.get("/policies", asyncHandler(async (req, res) => {
-  const policies = await ClaimPolicy.find({ organizationId: req.user.organizationId }).sort({ type: 1 });
-  return res.json(policies);
+  res.json(await ClaimPolicy.find({ organizationId: req.user.organizationId }).sort({ type: 1 }));
 }));
 
 router.post("/policies", asyncHandler(async (req, res) => {
   const { role, organizationId } = req.user;
   if (role !== "org_admin") return res.status(403).json({ message: "Access denied" });
-
   const type = String(req.body.type || "").trim();
   const maxAmount = Number(req.body.maxAmount);
   const minAmount = Number(req.body.minAmount) || 0;
-  if (!type || !Number.isFinite(maxAmount)) {
-    return res.status(400).json({ message: "type and maxAmount are required" });
-  }
+  if (!type || !Number.isFinite(maxAmount)) return res.status(400).json({ message: "type and maxAmount are required" });
   if (maxAmount <= 0 || minAmount < 0 || minAmount > maxAmount) {
     return res.status(400).json({ message: "Amounts must satisfy 0 <= minAmount <= maxAmount and maxAmount > 0" });
   }
-
-  const policy = await ClaimPolicy.findOneAndUpdate(
-    { organizationId, type },
-    { minAmount, maxAmount },
-    { upsert: true, new: true, runValidators: true }
-  );
-  return res.json(policy);
+  res.json(await ClaimPolicy.findOneAndUpdate({ organizationId, type }, { minAmount, maxAmount }, { upsert: true, new: true, runValidators: true }));
 }));
 
 router.delete("/policies/:type", asyncHandler(async (req, res) => {
   const { role, organizationId } = req.user;
   if (role !== "org_admin") return res.status(403).json({ message: "Access denied" });
   await ClaimPolicy.findOneAndDelete({ organizationId, type: req.params.type });
-  return res.json({ message: "Policy removed" });
+  res.json({ message: "Policy removed" });
 }));
 
-// ── Approvers ─────────────────────────────────────────────────────────────────
+// ── People ─────────────────────────────────────────────────────────────────────
 
-// Minimal list of people a claim can be routed to. Available to everyone who can
-// submit a claim, unlike the general user list.
+// Admin, Manager and Member accounts who can decide requests, minus the caller.
 router.get("/approvers", asyncHandler(async (req, res) => {
-  if (!SUBMITTER_ROLES.includes(req.user.role) || !(await requireCompanyOrg(req))) {
-    return res.status(403).json({ message: "Access denied" });
-  }
-  const approvers = await User.find({
-    organizationId: req.user.organizationId,
-    role: { $in: APPROVER_ROLES },
-    isActive: true,
-    _id: { $ne: req.user._id },
-  }).select("_id firstName lastName role").sort({ firstName: 1 });
-  return res.json(approvers);
+  if (!notStudent(req.user) || !(can(req.user, P.create) || can(req.user, P.assign))) throw httpError(403, "Access denied");
+  const people = await User.find({ organizationId: req.user.organizationId, role: { $in: APPROVER_ROLES }, isActive: true, _id: { $ne: req.user._id } })
+    .sort({ firstName: 1 }).limit(500);
+  res.json(people.filter(mayDecide).map((p) => ({ _id: p._id, firstName: p.firstName, lastName: p.lastName, role: p.role })));
 }));
 
-// ── Claims ────────────────────────────────────────────────────────────────────
+// ── Raising a request ──────────────────────────────────────────────────────────
 
-router.post("/", requireClaimSubmitter, upload.single("invoice"), asyncHandler(async (req, res) => {
-  const { role, _id: userId, organizationId } = req.user;
-  let stored = null;
+router.post("/", requireCreator, upload, asyncHandler(async (req, res) => {
+  const { user } = req;
+  const files = [...(req.files?.attachments || []), ...(req.files?.invoice || [])];
+  const stored = [];
   try {
-    if (req.file && !hasValidSignature(req.file)) {
-      throw httpError(400, "The invoice file content does not match its type");
-    }
+    if (files.length > MAX_FILES) throw httpError(400, `Attach at most ${MAX_FILES} files`);
+    if (files.some((f) => !hasValidSignature(f))) throw httpError(400, "An attachment's content does not match its file type");
 
-    const type = String(req.body.type || "").trim().slice(0, 60);
-    const description = String(req.body.description || "").trim().slice(0, 1000);
+    const title = String(req.body.title || "").trim().slice(0, 150);
+    const type = String(req.body.category || req.body.type || "").trim().slice(0, 60);
+    const description = String(req.body.description || "").trim().slice(0, 2000);
     const amount = Number(req.body.amount);
-    if (!type || !description || req.body.amount === undefined || req.body.amount === "") {
-      throw httpError(400, "Type, amount and description are required");
+    const expenseDate = new Date(String(req.body.expenseDate || ""));
+    if (!title || !type || !description || req.body.amount === undefined || req.body.amount === "" || !req.body.expenseDate) {
+      throw httpError(400, "Title, category, amount, expense date and description are required");
     }
-    if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) {
-      throw httpError(400, "Amount must be a positive number");
-    }
+    if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) throw httpError(400, "Amount must be a positive number");
+    if (Number.isNaN(expenseDate.getTime())) throw httpError(400, "Expense date is not a valid date");
+    if (expenseDate.getTime() > Date.now() + 86400000) throw httpError(400, "Expense date can't be in the future");
 
-    const policy = await ClaimPolicy.findOne({ organizationId, type });
+    const policy = await ClaimPolicy.findOne({ organizationId: user.organizationId, type });
     if (policy && (amount < policy.minAmount || amount > policy.maxAmount)) {
-      throw httpError(400, `Amount must be between ₹${policy.minAmount} and ₹${policy.maxAmount} for ${type} claims`);
+      throw httpError(400, `Amount must be between ${money(policy.minAmount)} and ${money(policy.maxAmount)} for ${type} requests`);
     }
+    const approvers = await readApprovers(user, req.body);
 
-    let assignedTo = null;
-    if (role !== "org_admin") {
-      if (req.body.managerId) {
-        if (!isObjectId(String(req.body.managerId))) throw httpError(400, "Invalid approver");
-        const approver = await User.findOne({
-          _id: req.body.managerId, organizationId, isActive: true, role: { $in: APPROVER_ROLES },
-        });
-        if (!approver || String(approver._id) === String(userId)) throw httpError(400, "Selected approver is not valid");
-        assignedTo = approver._id;
-      } else {
-        const fallback = await User.findOne({ organizationId, role: "manager", isActive: true, _id: { $ne: userId } })
-          || await User.findOne({ organizationId, role: "org_admin", isActive: true, _id: { $ne: userId } });
-        assignedTo = fallback ? fallback._id : null;
-      }
-      if (!assignedTo) throw httpError(400, "No approver is available for this organization");
-    }
-
-    // Uploaded last, once the claim is known to be valid. Raw public ids keep
-    // their extension, which the download route uses for the content type.
-    if (req.file) {
-      const ext = path.extname(req.file.originalname).toLowerCase();
-      stored = await uploadBuffer(req.file.buffer, {
-        folder: `orgs/${organizationId}/invoices`, publicId: `${crypto.randomBytes(16).toString("hex")}${ext}`, ...INVOICE_STORAGE,
-      });
+    // Uploaded last, once the request is known to be valid. Raw public ids keep their extension.
+    for (const file of files) {
+      const ext = path.extname(file.originalname).toLowerCase();
+      const saved = await uploadBuffer(file.buffer, { folder: `orgs/${user.organizationId}/invoices`, publicId: `${crypto.randomBytes(16).toString("hex")}${ext}`, ...PRIVATE_FILE });
+      stored.push({ publicId: saved.publicId, name: safeName(file.originalname), mime: file.mimetype, size: file.size });
     }
 
     const claim = await Reimbursement.create({
-      userId,
-      organizationId,
-      type,
-      amount,
-      description,
-      invoice: stored ? path.basename(stored.publicId) : undefined,
-      invoicePublicId: stored?.publicId,
-      status: role === "org_admin" ? "approved_final" : "pending_manager",
-      assignedTo,
-      history: [{ action: "submitted", by: userId, assignedTo: assignedTo || undefined, date: new Date() }],
+      requestNo: await nextRequestNo(user.organizationId),
+      userId: user._id,
+      requesterName: fullName(user),
+      organizationId: user.organizationId,
+      title, type, amount, description, expenseDate,
+      approvers: approvers.map((a) => a._id),
+      files: stored,
+      status: "pending",
+      history: [{ action: "submitted", by: user._id, date: new Date() }],
     });
-
-    if (assignedTo) {
-      await createNotification(assignedTo, organizationId, "reimbursement", "New Reimbursement Claim",
-        `A new ${type} claim for ₹${amount} has been submitted`);
-    }
-    return res.status(201).json(claim);
+    await audit(claim, user, "submitted", `Approvers: ${approvers.map(fullName).join(", ")}`);
+    await logActivity(user._id, user.organizationId, "reimbursement_submitted", `${claim.requestNo} ${money(amount)}`, req.ip);
+    await notifyOnce(approvers.map((a) => a._id), user.organizationId, "New reimbursement request",
+      `${fullName(user)} asked for ${money(amount)}: ${title} (${claim.requestNo})`, claim._id);
+    res.status(201).json(claim);
   } catch (err) {
-    if (stored) await destroyAsset(stored.publicId, INVOICE_STORAGE);
+    await Promise.all(stored.map((s) => destroyAsset(s.publicId, PRIVATE_FILE)));
     throw err;
   }
 }));
 
-// Employees see their own claims; managers see claims assigned to them plus
-// their own; org admins see every claim in the organization.
+// ── Lists, reports and the requester's profile ────────────────────────────────
+
+const populated = (query) => query.populate("userId", PERSON).populate("approvers", PERSON).populate("assignedTo", PERSON).populate("decision.by", PERSON);
+
 router.get("/", asyncHandler(async (req, res) => {
-  const { role, _id: userId, organizationId } = req.user;
-  if (!(await requireCompanyOrg(req))) return res.json([]);
-
-  let query;
-  if (role === "org_admin") query = { organizationId };
-  else if (role === "manager") query = { organizationId, $or: [{ assignedTo: userId }, { userId }, { "history.by": userId }] };
-  else query = { organizationId, userId };
-
-  const claims = await Reimbursement.find(query)
-    .populate("userId", "firstName lastName username role")
-    .populate("assignedTo", "firstName lastName role")
-    .sort({ createdAt: -1 })
-    .limit(500);
-  return res.json(claims);
+  const { user } = req;
+  const query = listQuery(user, req.query);
+  const permissions = Object.fromEntries(Object.entries(P).map(([name, key]) => [name, notStudent(user) && can(user, key)]));
+  if (!query) return res.json({ items: [], total: 0, page: 1, pages: 0, permissions });
+  const page = Math.max(1, Math.min(10000, parseInt(req.query.page, 10) || 1));
+  const [items, total] = await Promise.all([
+    populated(Reimbursement.find(query).select("-history -extraFields").sort({ createdAt: -1 }).skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)).lean(),
+    Reimbursement.countDocuments(query),
+  ]);
+  res.json({
+    items, total, page, pages: Math.ceil(total / PAGE_SIZE), permissions,
+    // Reports permission, or anyone looking at only their own requests.
+    totals: permissions.reports || req.query.tab === "mine" ? await totals(Reimbursement, query) : undefined,
+  });
 }));
 
-async function loadVisibleClaim(req) {
-  if (!isObjectId(req.params.id)) throw httpError(404, "Claim not found");
-  const claim = await Reimbursement.findOne({ _id: req.params.id, organizationId: req.user.organizationId });
-  if (!claim) throw httpError(404, "Claim not found");
-  return claim;
-}
+// Every matching request as plain rows, for the Excel and PDF downloads.
+router.get("/export", asyncHandler(async (req, res) => {
+  if (!notStudent(req.user) || !can(req.user, P.reports)) throw httpError(403, "Ask your admin for Reimbursement Reports");
+  const query = listQuery(req.user, req.query);
+  const items = query ? await populated(Reimbursement.find(query).sort({ createdAt: -1 }).limit(5000)).lean() : [];
+  res.json(items.map((c) => ({
+    requestNo: c.requestNo || "",
+    title: c.title || "",
+    category: c.type,
+    amount: c.amount,
+    status: c.status,
+    requester: fullName(c.userId) || c.requesterName,
+    approvers: (c.approvers || []).map(fullName).join(", ") || fullName(c.assignedTo),
+    expenseDate: c.expenseDate || null,
+    submittedAt: c.createdAt,
+    decidedBy: c.decision?.byName || "",
+    decidedAt: c.decision?.at || null,
+    paidBy: c.decision?.paidBy || "",
+    paidAt: c.decision?.paidAt || null,
+    reference: c.decision?.reference || "",
+    remarks: c.decision?.remarks || "",
+    reason: c.decision?.reason || c.rejectionReason || "",
+  })));
+}));
 
-// Authenticated invoice download. Visible to the submitter, anyone who has
-// handled the claim, and org admins.
-router.get("/:id/invoice", asyncHandler(async (req, res) => {
-  const claim = await loadVisibleClaim(req);
-  const actorId = String(req.user._id);
-  const allowed = req.user.role === "org_admin" || String(claim.userId) === actorId || String(claim.assignedTo) === actorId
-    || claim.history.some((h) => String(h.by) === actorId);
-  if (!allowed || !claim.invoice) return res.status(404).json({ message: "Invoice not found" });
-
-  const name = path.basename(claim.invoice);
-  let body = null;
-  if (claim.invoicePublicId) {
-    body = await fetchPrivate(claim.invoicePublicId, INVOICE_STORAGE);
-  } else {
-    const file = [path.join(invoiceDir, name), path.join(LEGACY_DIR, name)].find((p) => fs.existsSync(p));
-    if (!file) return res.status(404).json({ message: "Invoice file is missing. Ask the submitter to upload it again." });
-    body = fs.readFileSync(file);
+// A person's own requests on their profile: totals, history, payments, attachments and activity.
+router.get("/people/:userId/summary", asyncHandler(async (req, res) => {
+  const { user } = req;
+  const own = String(req.params.userId) === String(user._id);
+  if (!isObjectId(req.params.userId) || !notStudent(user) || !(own ? can(user, P.viewOwn) || can(user, P.viewAll) : can(user, P.viewAll))) {
+    throw httpError(404, "Not found");
   }
+  const query = { organizationId: new mongoose.Types.ObjectId(String(user.organizationId)), userId: new mongoose.Types.ObjectId(req.params.userId) };
+  const requests = await populated(Reimbursement.find(query).select("-history -extraFields").sort({ createdAt: -1 }).limit(50)).lean();
+  const activity = await ReimbursementAudit.find({ organizationId: user.organizationId, reimbursementId: { $in: requests.map((r) => r._id) } })
+    .sort({ createdAt: -1 }).limit(100).lean();
+  res.json({ totals: await totals(Reimbursement, query), requests, activity });
+}));
 
-  const type = INVOICE_TYPES[path.extname(name).toLowerCase()];
-  res.set("Content-Type", type ? type.mime : "application/octet-stream");
-  res.set("Content-Disposition", `attachment; filename="invoice${path.extname(name).toLowerCase()}"`);
+// ── One request ────────────────────────────────────────────────────────────────
+
+router.get("/:id", asyncHandler(async (req, res) => {
+  const claim = await loadVisible(req);
+  await claim.populate([{ path: "userId", select: PERSON }, { path: "approvers", select: PERSON }, { path: "assignedTo", select: PERSON }]);
+  const activity = await ReimbursementAudit.find({ organizationId: claim.organizationId, reimbursementId: claim._id }).sort({ createdAt: 1 }).lean();
+  res.json({
+    ...claim.toObject(), history: undefined, activity,
+    canPay: mayAct(claim, req.user, P.approve),
+    canReject: mayAct(claim, req.user, P.reject),
+    canChangeApprovers: OPEN.includes(claim.status) && notStudent(req.user) && can(req.user, P.assign),
+  });
+}));
+
+async function sendFile(res, body, name, mime) {
+  res.set("Content-Type", mime);
+  res.set("Content-Disposition", `attachment; filename="${safeName(name).replace(/"/g, "")}"`);
   res.set("X-Content-Type-Options", "nosniff");
   res.set("Cache-Control", "private, no-store");
   res.send(body);
+}
+
+router.get("/:id/files/:fileId", asyncHandler(async (req, res) => {
+  const claim = await loadVisible(req);
+  const file = claim.files.find((f) => String(f._id) === String(req.params.fileId));
+  if (!file) throw httpError(404, "Attachment not found");
+  await sendFile(res, await fetchPrivate(file.publicId, PRIVATE_FILE), file.name, file.mime);
 }));
 
-// Allowed transitions. `manager` may act only on claims assigned to them;
-// `org_admin` is the final authority for every open claim in the organization.
-const OPEN_FOR_MANAGER = ["pending_manager", "forwarded"];
-const OPEN_FOR_ADMIN = ["pending_manager", "forwarded", "approved_manager"];
-
-router.put("/:id/action", asyncHandler(async (req, res) => {
-  const { role, _id: actorId, organizationId } = req.user;
-  const { action, rejectionReason, newAssignedTo } = req.body;
-
-  if (!["approve", "reject", "forward"].includes(action)) {
-    return res.status(400).json({ message: "action must be approve, reject or forward" });
-  }
-  if (!APPROVER_ROLES.includes(role)) return res.status(403).json({ message: "Access denied" });
-
-  const claim = await loadVisibleClaim(req);
-  if (String(claim.userId) === String(actorId)) {
-    return res.status(403).json({ message: "You cannot act on your own claim" });
-  }
-
-  const open = role === "org_admin" ? OPEN_FOR_ADMIN : OPEN_FOR_MANAGER;
-  if (!open.includes(claim.status)) {
-    return res.status(409).json({ message: `A claim that is ${claim.status.replace(/_/g, " ")} cannot be ${action === "forward" ? "forwarded" : action + "d"}` });
-  }
-  if (role === "manager" && String(claim.assignedTo) !== String(actorId)) {
-    return res.status(403).json({ message: "This claim is not assigned to you" });
-  }
-
-  const history = (act, to) => claim.history.push({ action: act, by: actorId, assignedTo: to, date: new Date() });
-  const notify = (to, title, message) => createNotification(to, organizationId, "reimbursement", title, message);
-
-  if (action === "reject") {
-    claim.status = "rejected";
-    claim.assignedTo = undefined;
-    if (rejectionReason) claim.rejectionReason = String(rejectionReason).slice(0, 500);
-    history("rejected");
-    await claim.save();
-    await notify(claim.userId, "Reimbursement Rejected", `Your ${claim.type} claim of ₹${claim.amount} was rejected`);
-    return res.json(claim);
-  }
-
-  if (action === "forward") {
-    let target = null;
-    if (newAssignedTo) {
-      if (!isObjectId(String(newAssignedTo))) return res.status(400).json({ message: "Invalid forward target" });
-      target = await User.findOne({ _id: newAssignedTo, organizationId, isActive: true, role: { $in: APPROVER_ROLES } });
-      if (!target || String(target._id) === String(actorId) || String(target._id) === String(claim.userId)) {
-        return res.status(400).json({ message: "Selected forward target is not valid" });
-      }
-    } else {
-      target = await User.findOne({ organizationId, role: "org_admin", isActive: true, _id: { $nin: [actorId, claim.userId] } });
-      if (!target) return res.status(400).json({ message: "No one is available to forward this claim to" });
-    }
-    claim.status = "forwarded";
-    claim.assignedTo = target._id;
-    history("forwarded", target._id);
-    await claim.save();
-    await notify(target._id, "Reimbursement Forwarded", `${claim.type} claim of ₹${claim.amount} forwarded to you`);
-    return res.json(claim);
-  }
-
-  // approve
-  if (role === "manager") {
-    const admin = await User.findOne({ organizationId, role: "org_admin", isActive: true, _id: { $ne: claim.userId } });
-    if (!admin) return res.status(400).json({ message: "No organization admin is available for final approval" });
-    claim.status = "approved_manager";
-    claim.assignedTo = admin._id;
-    history("approved_manager", admin._id);
-    await claim.save();
-    await notify(admin._id, "Reimbursement Approved by Manager", `${claim.type} claim of ₹${claim.amount} needs final approval`);
+// The single invoice of requests raised before multiple attachments.
+router.get("/:id/invoice", asyncHandler(async (req, res) => {
+  const claim = await loadVisible(req);
+  if (!claim.invoice) throw httpError(404, "Invoice not found");
+  const name = path.basename(claim.invoice);
+  let body;
+  if (claim.invoicePublicId) {
+    body = await fetchPrivate(claim.invoicePublicId, PRIVATE_FILE);
   } else {
-    claim.status = "approved_final";
-    claim.assignedTo = undefined;
-    history("approved_final");
-    await claim.save();
-    await notify(claim.userId, "Reimbursement Approved", `Your ${claim.type} claim of ₹${claim.amount} has been approved`);
+    const file = [path.join(invoiceDir, name), path.join(LEGACY_DIR, name)].find((p) => fs.existsSync(p));
+    if (!file) throw httpError(404, "Invoice file is missing. Ask the requester to upload it again.");
+    body = fs.readFileSync(file);
   }
-  return res.json(claim);
+  await sendFile(res, body, `invoice${path.extname(name).toLowerCase()}`, typeOf(name)?.mime || "application/octet-stream");
 }));
+
+router.put("/:id/approvers", asyncHandler(async (req, res) => {
+  const { user } = req;
+  if (!notStudent(user) || !can(user, P.assign)) throw httpError(403, "Ask your admin for Change Approvers");
+  const claim = await loadVisible(req);
+  if (!OPEN.includes(claim.status)) throw httpError(409, "Only a pending request's approvers can change");
+  const requester = await User.findById(claim.userId).select("_id organizationId");
+  const approvers = await readApprovers(requester || { _id: claim.userId, organizationId: claim.organizationId }, req.body);
+  const before = new Set((claim.approvers || []).map(String));
+  const updated = await Reimbursement.findOneAndUpdate(
+    { _id: claim._id, organizationId: claim.organizationId, status: { $in: OPEN } },
+    { $set: { approvers: approvers.map((a) => a._id) }, $unset: { assignedTo: 1 }, $push: { history: { action: "approvers_changed", by: user._id, date: new Date() } } },
+    { new: true },
+  );
+  if (!updated) throw httpError(409, "This request was decided meanwhile");
+  await audit(updated, user, "approvers_changed", `Approvers: ${approvers.map(fullName).join(", ")}`);
+  await notifyOnce(approvers.filter((a) => !before.has(String(a._id)) && String(a._id) !== String(user._id)).map((a) => a._id), claim.organizationId,
+    "New reimbursement request", `${claim.requesterName || "A colleague"} asked for ${money(claim.amount)}: ${claim.title || claim.type} (${claim.requestNo || "request"})`, claim._id);
+  res.json(updated);
+}));
+
+// ── The decision: the first approver to act settles the request ────────────────
+
+function readPayment(body, user) {
+  const paidAt = new Date(String(body.paidAt || ""));
+  if (!body.paidAt || Number.isNaN(paidAt.getTime())) throw httpError(400, "Payment date and time are required");
+  if (paidAt.getTime() > Date.now() + 86400000) throw httpError(400, "Payment date can't be in the future");
+  return {
+    paidBy: String(body.paidBy || "").trim().slice(0, 120) || fullName(user),
+    paidAt,
+    reference: String(body.reference || "").trim().slice(0, 120),
+    remarks: String(body.remarks || "").trim().slice(0, 500),
+  };
+}
+
+async function decide(req, res, status) {
+  const { user } = req;
+  const key = status === "paid" ? P.approve : P.reject;
+  if (!notStudent(user) || !can(user, key)) throw httpError(403, status === "paid" ? "Ask your admin for Mark as Paid" : "Ask your admin for Reject Requests");
+  const claim = await loadVisible(req);
+  if (String(claim.userId) === String(user._id)) throw httpError(403, "You can't decide your own request");
+  if (user.role !== "org_admin" && !isApprover(claim, user)) throw httpError(403, "You are not an approver of this request");
+
+  let extra;
+  if (status === "paid") extra = readPayment(req.body, user);
+  else {
+    const reason = String(req.body.reason || "").trim().slice(0, 500);
+    if (!reason) throw httpError(400, "Give a reason for rejecting");
+    extra = { reason };
+  }
+  const decision = { by: user._id, byName: fullName(user), at: new Date(), ...extra };
+  // Atomic: only a request that is still open changes, so two approvers acting at once can't both win.
+  const updated = await Reimbursement.findOneAndUpdate(
+    { _id: claim._id, organizationId: claim.organizationId, status: { $in: OPEN } },
+    {
+      $set: { status, decision, ...(status === "rejected" ? { rejectionReason: extra.reason } : {}) },
+      $unset: { assignedTo: 1 },
+      $push: { history: { action: status, by: user._id, date: decision.at } },
+    },
+    { new: true },
+  );
+  if (!updated) {
+    const now = await Reimbursement.findById(claim._id).select("status decision").lean();
+    const who = now?.decision?.byName ? ` by ${now.decision.byName}` : "";
+    throw httpError(409, `This request was already ${now?.status === "paid" ? "marked as paid" : now?.status || "decided"}${who}`);
+  }
+
+  await audit(updated, user, status, status === "paid"
+    ? `Paid by ${extra.paidBy} on ${extra.paidAt.toISOString()}${extra.reference ? `, ref ${extra.reference}` : ""}`
+    : `Reason: ${extra.reason}`);
+  await logActivity(user._id, user.organizationId, `reimbursement_${status}`, `${updated.requestNo || updated._id} ${money(updated.amount)}`, req.ip);
+  const label = updated.title || updated.type;
+  await notifyOnce([updated.userId].filter((id) => String(id) !== String(user._id)), updated.organizationId,
+    status === "paid" ? "Reimbursement paid" : "Reimbursement rejected",
+    status === "paid" ? `Your request ${label} for ${money(updated.amount)} was marked as paid` : `Your request ${label} was rejected: ${extra.reason}`, updated._id);
+  const others = [...(updated.approvers || []), claim.assignedTo].filter((id) => id && String(id) !== String(user._id) && String(id) !== String(updated.userId));
+  await notifyOnce(others, updated.organizationId, "Reimbursement settled",
+    `${fullName(user)} ${status === "paid" ? "marked as paid" : "rejected"} ${updated.requesterName || "a"} request ${label} (${updated.requestNo || "request"})`, updated._id);
+  res.json(updated);
+}
+
+router.post("/:id/pay", asyncHandler((req, res) => decide(req, res, "paid")));
+router.post("/:id/reject", asyncHandler((req, res) => decide(req, res, "rejected")));
 
 module.exports = router;

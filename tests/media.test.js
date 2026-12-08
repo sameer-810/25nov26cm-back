@@ -183,29 +183,32 @@ describe("reimbursement invoices", { skip }, () => {
   let claim;
 
   test("an invoice image is stored privately on Cloudinary", async () => {
-    const form = pngForm("invoice", "receipt.png");
-    form.append("type", "Travel");
+    const form = pngForm("attachments", "receipt.png");
+    form.append("title", "Travel");
+    form.append("category", "Travel");
+    form.append("expenseDate", "2026-11-20");
+    form.append("approvers", String(w.manager.user._id));
     form.append("amount", "120");
     form.append("description", "Taxi");
     const res = await api.post("/api/reimbursements", { token: w.e1.token, form });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     claim = res.body;
-    assert.ok(claim.invoicePublicId.startsWith(`${server.cloudinaryFolder}/orgs/`));
-    assert.ok(claim.invoice.endsWith(".png"));
+    assert.ok(claim.files[0].publicId.startsWith(`${server.cloudinaryFolder}/orgs/`));
+    assert.ok(claim.files[0].publicId.endsWith(".png"));
 
     const { client } = require("../utils/cloudinary");
-    const unsigned = client().url(claim.invoicePublicId, { resource_type: "raw", type: "authenticated", secure: true });
+    const unsigned = client().url(claim.files[0].publicId, { resource_type: "raw", type: "authenticated", secure: true });
     assert.notEqual((await fetch(unsigned)).status, 200, "not readable without a signature");
   });
 
   test("the owner and approver download the same bytes; others cannot", async () => {
     for (const token of [w.e1.token, w.manager.token, w.adminC]) {
-      const res = await api.get(`/api/reimbursements/${claim._id}/invoice`, { token });
+      const res = await api.get(`/api/reimbursements/${claim._id}/files/${claim.files[0]._id}`, { token });
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("content-type"), "image/png");
       assert.ok(res.raw.equals(PNG), "downloaded bytes match the upload");
     }
-    const stranger = await api.get(`/api/reimbursements/${claim._id}/invoice`, { token: w.e2.token });
+    const stranger = await api.get(`/api/reimbursements/${claim._id}/files/${claim.files[0]._id}`, { token: w.e2.token });
     assert.equal(stranger.status, 404);
   });
 });

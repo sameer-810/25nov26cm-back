@@ -9,6 +9,7 @@ const { requireAdmin } = require("../../utils/assistant/access");
 const { estimateCost, chatSettings, isConfigured, verifyKey, listModels } = require("../../utils/assistant/provider");
 const { logActivity } = require("../../utils/activityLogger");
 const { MIN_WORDS, MAX_WORDS, wordCount, sealKey, loadOrgAssistant } = require("../../utils/assistant/orgAssistant");
+const { SLOTS, FIELDS, order } = require("../../utils/assistant/failover");
 
 const router = express.Router();
 router.use(requireAdmin);
@@ -81,59 +82,109 @@ router.put("/config", requireSuperadmin, asyncHandler(async (req, res) => {
   res.json({ message: "Saved" });
 }));
 
-// The organization's own assistant: its Gemini key and product knowledge.
-// The key is never returned, only whether one is saved and its last four characters.
+// The organization's own assistant: up to three Gemini keys and its product knowledge.
+// A key is never returned, only whether one is saved and its last four characters.
 async function setupOf(organizationId) {
-  const org = await Organization.findById(organizationId).select("assistant.apiKeyHint assistant.knowledgeUpdatedAt assistant.enabled assistant.model assistant.lastTest +assistant.apiKey +assistant.knowledge").lean();
+  const org = await Organization.findById(organizationId)
+    .select("assistant.apiKeyHint assistant.knowledgeUpdatedAt assistant.enabled assistant.model assistant.lastTest assistant.failover assistant.keyState +assistant.knowledge").lean();
   const a = org?.assistant || {};
+  const own = await loadOrgAssistant(organizationId);
   const { model: platformModel } = await chatSettings();
+  const next = order(own.keys, own.keyState, own.failover)[0]?.slot;
+  const keys = SLOTS.map((slot) => {
+    const saved = own.keys.some((k) => k.slot === slot);
+    const state = a.keyState?.[slot] || {};
+    // Key 1 saved before there were three has its hint and last test in the older fields.
+    const test = state.lastTest || (slot === 1 ? a.lastTest : null);
+    const cooling = new Date(state.coolUntil || 0) > new Date();
+    return {
+      slot, saved,
+      hint: saved ? state.hint || (slot === 1 ? a.apiKeyHint : "") || "" : "",
+      active: slot === next,
+      status: !saved ? "empty" : state.rejected ? "rejected" : cooling ? "cooling" : "ready",
+      lastUsedAt: (saved && state.lastUsedAt) || null,
+      lastError: (saved && state.lastError) || "",
+      lastErrorAt: (saved && state.lastErrorAt) || null,
+      lastTest: saved && test?.at ? { ok: test.ok, at: test.at, message: test.message } : null,
+    };
+  });
+  const first = keys.find((k) => k.saved);
   return {
-    hasKey: !!a.apiKey, keyHint: a.apiKeyHint || "", knowledge: a.knowledge || "", knowledgeUpdatedAt: a.knowledgeUpdatedAt || null,
+    keys, failover: own.failover,
+    hasKey: own.keys.length > 0, keyHint: first?.hint || "", knowledge: a.knowledge || "", knowledgeUpdatedAt: a.knowledgeUpdatedAt || null,
     minWords: MIN_WORDS, maxWords: MAX_WORDS,
     enabled: a.enabled !== false,
-    model: a.apiKey ? a.model || "" : "",
+    model: own.model,
     platformModel,
     // Without its own key the organization shares the platform's key (if the platform has one).
     platformAvailable: isConfigured(null),
-    lastTest: a.lastTest?.at ? { ok: a.lastTest.ok, at: a.lastTest.at, message: a.lastTest.message } : null,
+    lastTest: first?.lastTest || null,
   };
 }
 
-const recordTest = (organizationId, ok, message) =>
-  Organization.updateOne({ _id: organizationId }, { $set: { "assistant.lastTest": { ok, at: new Date(), message } } });
+const readSlot = (value) => {
+  const slot = value === undefined || value === "" ? 1 : Number(value);
+  if (!SLOTS.includes(slot)) throw httpError(400, "Choose Key 1, 2 or 3");
+  return slot;
+};
+
+// A test result also settles whether the key is skipped: passing clears it, a refusal marks it.
+const recordTest = (organizationId, slot, check, message) => {
+  const test = { ok: check.ok, at: new Date(), message };
+  return Organization.updateOne({ _id: organizationId }, { $set: {
+    ...(slot === 1 ? { "assistant.lastTest": test } : {}),
+    [`assistant.keyState.${slot}.lastTest`]: test,
+    [`assistant.keyState.${slot}.rejected`]: !check.ok && !!check.rejected,
+    ...(check.ok ? { [`assistant.keyState.${slot}.coolUntil`]: null, [`assistant.keyState.${slot}.lastError`]: "" } : {}),
+  } });
+};
 
 router.get("/setup", requireOrgAdmin, asyncHandler(async (req, res) => {
   res.json(await setupOf(req.user.organizationId));
 }));
 
 router.put("/setup/key", requireOrgAdmin, asyncHandler(async (req, res) => {
+  const slot = readSlot(req.body?.slot);
   const apiKey = String(req.body?.apiKey ?? "").trim();
   if (apiKey.length < 20 || apiKey.length > 200 || /\s/.test(apiKey)) throw httpError(400, "Enter a valid Gemini API key");
-  if (!(await verifyKey(apiKey))) throw httpError(400, "Google did not accept this key. Check it and try again.");
-  // A new key starts on the platform's model until the admin picks one this key can use.
-  await Organization.updateOne({ _id: req.user.organizationId }, { $set: { "assistant.apiKey": sealKey(apiKey), "assistant.apiKeyHint": apiKey.slice(-4), "assistant.model": "" } });
-  await recordTest(req.user.organizationId, true, "Google accepted the key");
-  await logActivity(req.user._id, req.user.organizationId, "assistant_key_saved", `Gemini key ending ${apiKey.slice(-4)} saved`, req.ip);
+  const { keys } = await loadOrgAssistant(req.user.organizationId);
+  const same = keys.find((k) => k.apiKey === apiKey && k.slot !== slot);
+  if (same) throw httpError(400, `This key is already saved as Key ${same.slot}. A backup has to be a different key.`);
+  const check = await verifyKey(apiKey);
+  if (!check.ok) throw httpError(400, check.message);
+  const hint = apiKey.slice(-4);
+  await Organization.updateOne({ _id: req.user.organizationId }, { $set: {
+    [`assistant.${FIELDS[slot]}`]: sealKey(apiKey),
+    [`assistant.keyState.${slot}`]: { hint },
+    // A new Key 1 starts on the platform's model until the admin picks one this key can use.
+    ...(slot === 1 ? { "assistant.apiKeyHint": hint, "assistant.model": "" } : {}),
+  } });
+  await recordTest(req.user.organizationId, slot, check, "Google accepted the key");
+  await logActivity(req.user._id, req.user.organizationId, "assistant_key_saved", `Gemini key ${slot} ending ${hint} saved`, req.ip);
   res.json(await setupOf(req.user.organizationId));
 }));
 
-// The organization goes back to the platform's shared key (if any), within its hourly allowance.
+// With no key left, the organization goes back to the platform's shared key (if any).
 router.delete("/setup/key", requireOrgAdmin, asyncHandler(async (req, res) => {
-  await Organization.updateOne({ _id: req.user.organizationId }, { $unset: { "assistant.apiKey": 1, "assistant.lastTest": 1 }, $set: { "assistant.apiKeyHint": "", "assistant.model": "" } });
-  await logActivity(req.user._id, req.user.organizationId, "assistant_key_removed", "Gemini key removed", req.ip);
+  const slot = readSlot(req.query.slot);
+  await Organization.updateOne({ _id: req.user.organizationId }, {
+    $unset: { [`assistant.${FIELDS[slot]}`]: 1, [`assistant.keyState.${slot}`]: 1, ...(slot === 1 ? { "assistant.lastTest": 1 } : {}) },
+    ...(slot === 1 ? { $set: { "assistant.apiKeyHint": "" } } : {}),
+  });
+  if (!(await loadOrgAssistant(req.user.organizationId)).keys.length) await Organization.updateOne({ _id: req.user.organizationId }, { $set: { "assistant.model": "" } });
+  await logActivity(req.user._id, req.user.organizationId, "assistant_key_removed", `Gemini key ${slot} removed`, req.ip);
   res.json(await setupOf(req.user.organizationId));
 }));
 
-// Checks the saved key with Google. The key itself is never returned.
+// Checks one saved key with Google (by default the first one). The key itself is never returned.
 router.post("/setup/test", requireOrgAdmin, asyncHandler(async (req, res) => {
-  const { apiKey } = await loadOrgAssistant(req.user.organizationId);
-  if (!apiKey) throw httpError(400, "No key is saved yet. Save your Gemini API key first.");
-  if (!(await verifyKey(apiKey))) {
-    await recordTest(req.user.organizationId, false, "Google did not accept the key, or Gemini could not be reached");
-    throw httpError(400, "Google did not accept the saved key, or Gemini could not be reached. Replace the key and try again.");
-  }
-  await recordTest(req.user.organizationId, true, "Connected to Gemini");
-  res.json({ message: "Connected to Gemini. The saved key works.", setup: await setupOf(req.user.organizationId) });
+  const { keys } = await loadOrgAssistant(req.user.organizationId);
+  const found = req.body?.slot === undefined ? keys[0] : keys.find((k) => k.slot === readSlot(req.body.slot));
+  if (!found) throw httpError(400, "No key is saved yet. Save your Gemini API key first.");
+  const check = await verifyKey(found.apiKey);
+  await recordTest(req.user.organizationId, found.slot, check, check.ok ? "Connected to Gemini" : check.message);
+  if (!check.ok) throw httpError(400, `Key ${found.slot}: ${check.message}`);
+  res.json({ message: `Connected to Gemini. Key ${found.slot} works.`, setup: await setupOf(req.user.organizationId) });
 }));
 
 // The text models the organization's own key may use, as Google reports them.
@@ -147,12 +198,16 @@ router.get("/setup/models", requireOrgAdmin, asyncHandler(async (req, res) => {
   }
 }));
 
-// Body: { enabled?, model? }. The model must be one Google lists for this key; "" = platform default.
+// Body: { enabled?, failover?, model? }. The model must be one Google lists for this key; "" = platform default.
 router.put("/setup/settings", requireOrgAdmin, asyncHandler(async (req, res) => {
   const set = {};
   if (req.body.enabled !== undefined) {
     if (typeof req.body.enabled !== "boolean") throw httpError(400, "enabled must be true or false");
     set["assistant.enabled"] = req.body.enabled;
+  }
+  if (req.body.failover !== undefined) {
+    if (typeof req.body.failover !== "boolean") throw httpError(400, "failover must be true or false");
+    set["assistant.failover"] = req.body.failover;
   }
   if (req.body.model !== undefined) {
     const model = String(req.body.model).trim();

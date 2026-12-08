@@ -42,7 +42,7 @@ test("a key Google rejects, or one that isn't a key, is refused", async () => {
   assert.equal((await saveKey(w.adminA, "has a space in it 0123456789")).status, 400);
   const rejected = await saveKey(w.adminA, `invalid${KEY}`);
   assert.equal(rejected.status, 400);
-  assert.match(rejected.body.message, /did not accept/);
+  assert.match(rejected.body.message, /not valid/);
   assert.equal((await setup(w.adminA)).body.hasKey, false);
 });
 

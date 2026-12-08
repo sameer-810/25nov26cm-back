@@ -15,6 +15,9 @@ async function embed(text) {
 async function chat({ messages, model, apiKey }) {
   const last = messages[messages.length - 1].content;
   if (last.includes("[[fail]]")) throw new Error("Fake provider failure");
+  // A test key naming a failure fails that way, for the failover tests.
+  const failure = Object.entries({ revoked: 401, noquota: 429, outage: 503, nomodel: 404 }).find(([word]) => String(apiKey || "").includes(word));
+  if (failure) throw Object.assign(new Error(`Fake ${failure[0]}`), { status: failure[1] });
   // Lets a test see which key answered: the organization's own (last four characters) or the platform's.
   if (last.includes("[[whichkey]]")) {
     return { text: JSON.stringify({ answer: `key:${apiKey ? apiKey.slice(-4) : "platform"} model:${model}`, sources: [], answered: true }), inputTokens: 5, outputTokens: 5, model };
@@ -33,7 +36,7 @@ async function chat({ messages, model, apiKey }) {
 
 // Tests use a key starting with "invalid" to see a rejected key.
 async function verifyKey(apiKey) {
-  return !String(apiKey).startsWith("invalid");
+  return String(apiKey).startsWith("invalid") ? { ok: false, message: "Google says this key is not valid. Copy it again from Google AI Studio, or create a new one." } : { ok: true };
 }
 
 async function listModels() {

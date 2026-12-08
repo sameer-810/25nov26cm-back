@@ -2,7 +2,7 @@
 //
 // Three separate layers decide access:
 //   1. role       - user.role (teacher, employee, ...)
-//   2. permission - this file: 6 module switches + 19 permissions, ticked per person on Create/Edit Member
+//   2. permission - this file: 6 module switches + the permissions below, ticked per person on Create/Edit Member
 //   3. data       - each route still limits which records the person sees (own leads, own team, own students)
 // Granting a permission never widens layer 3.
 //
@@ -20,6 +20,7 @@
 const { httpError } = require("./identity");
 
 const STAFF = ["manager", "teacher", "employee"];
+const CLAIMANTS = ["manager", "employee"];
 const EVERYONE = [...STAFF, "student"];
 
 const MODULES = [
@@ -38,7 +39,15 @@ const CHILDREN = [
   { key: "timeTracking", module: "workforce", label: "Own Time Tracking", hint: "Log their own working time", feature: "timeTracking", defaults: STAFF, grant: ["student", "member"], paths: ["/api/timetracking"] },
   { key: "teamTimeTracking", module: "workforce", label: "Employee Time Tracking", hint: "See everyone's time entries in the organization", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
   { key: "timeApproval", module: "workforce", label: "Approve Manual Time", hint: "Approve or reject manual time entries of the people they supervise", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
-  { key: "reimbursements", module: "workforce", label: "Reimbursements", hint: "Submit and track expense claims", companyOnly: true, defaults: ["manager", "employee"], grant: [], paths: ["/api/reimbursements"] },
+  // Reimbursements: the page, and the finer permissions inside it. Students never raise or decide requests.
+  { key: "reimbursements", module: "workforce", label: "Reimbursements", hint: "Open the Reimbursements page", split: true, defaults: CLAIMANTS, grant: ["teacher", "member"], paths: ["/api/reimbursements"] },
+  { key: "reimbursementsViewOwn", module: "workforce", label: "See Own Requests", hint: "Their own reimbursement requests and totals", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
+  { key: "reimbursementsCreate", module: "workforce", label: "Raise Requests", hint: "Raise reimbursement requests and choose their approvers", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
+  { key: "reimbursementsAssignApprovers", module: "workforce", label: "Change Approvers", hint: "Change the approvers of a pending request they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
+  { key: "reimbursementsApprove", module: "workforce", label: "Mark as Paid", hint: "Mark requests they approve as paid (Admin, Manager and Member accounts can be approvers)", defaults: ["manager"], grant: ["member"], requires: "reimbursements" },
+  { key: "reimbursementsReject", module: "workforce", label: "Reject Requests", hint: "Reject requests they approve, with a reason", defaults: ["manager"], grant: ["member"], requires: "reimbursements" },
+  { key: "reimbursementsViewAll", module: "workforce", label: "See All Requests", hint: "Every reimbursement request in the organization", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
+  { key: "reimbursementsViewReports", module: "workforce", label: "Reimbursement Reports", hint: "Totals and Excel/PDF export of the requests they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
 
   { key: "crm", module: "sales", label: "CRM Leads", hint: "Work the leads assigned to them", feature: "crm", defaults: [], grant: [...STAFF, "member"] },
   { key: "crmTransfer", module: "sales", label: "Transfer leads", hint: "Hand their own leads to a colleague", feature: "crm", defaults: [], grant: ["teacher", "employee"], requires: "crm" },
@@ -91,6 +100,20 @@ const MODULE_KEYS = new Set(MODULES.map((m) => m.key));
 
 const roleMay = (spec, role) => spec.defaults.includes(role) || spec.grant.includes(role);
 
+// A permission later split into finer ones (`split`). A list holding it without any of its parts was
+// saved before the split: it gets the basic parts, and the parts its role starts with, so nobody loses
+// what they had. Saving never stores the parent alone (see applyChoices), so this only fires once.
+const partsOf = (key) => PERMISSIONS.filter((p) => p.requires === key && BY_KEY.get(key)?.split);
+function upgradeList(list, role) {
+  let out = list;
+  for (const parent of PERMISSIONS.filter((p) => p.split && list.includes(p.key))) {
+    const parts = partsOf(parent.key);
+    if (parts.some((c) => list.includes(c.key))) continue;
+    out = [...out, ...parts.filter((c) => roleMay(c, role) && (c.basic || c.defaults.includes(role))).map((c) => c.key)];
+  }
+  return out;
+}
+
 // Whether the permission applies to this person at all (role and organization type).
 function offeredTo(spec, role, orgType) {
   if (spec.academyOnly && orgType !== "academy") return false;
@@ -111,7 +134,7 @@ function can(user, key) {
   if (!spec) return false;
   if (spec.requires && !can(user, spec.requires)) return false;
   if (spec.module && !can(user, spec.module)) return false;
-  if (Array.isArray(user.access)) return user.access.includes(key) && roleMay(spec, user.role);
+  if (Array.isArray(user.access)) return upgradeList(user.access, user.role).includes(key) && roleMay(spec, user.role);
   // Saved before the switches existed: modules were not a thing, and nobody had the directory.
   if (spec.isModule) return key !== "members" || spec.defaults.includes(user.role);
   if ((user.revokedAccess || []).includes(key)) return false;
@@ -126,7 +149,7 @@ const defaultAccess = (role, orgType) => PERMISSIONS.filter((p) => offeredTo(p, 
 // The person's ticked switches as a list, whether or not they have one stored yet.
 // For someone without a list this is the old rule, so their first save changes nothing.
 const effectiveAccess = (user, orgType) => {
-  if (Array.isArray(user.access)) return [...user.access];
+  if (Array.isArray(user.access)) return upgradeList(user.access, user.role);
   const legacy = (p) => !(user.revokedAccess || []).includes(p.key)
     && (p.defaults.includes(user.role) || (p.grant.includes(user.role) && user.toolAccess?.[p.key] === true));
   return PERMISSIONS.filter((p) => offeredTo(p, user.role, orgType) && (p.isModule ? can(user, p.key) : legacy(p))).map((p) => p.key);
@@ -154,6 +177,14 @@ function applyChoices(user, orgType, choices) {
       next.add(spec.key);
       if (spec.module) next.add(spec.module);
     }
+  }
+  // A split parent switched on alone brings its basic parts; one left with no parts goes off.
+  for (const parent of PERMISSIONS.filter((p) => p.split && next.has(p.key))) {
+    const parts = partsOf(parent.key);
+    if (choices[parent.key] === true && !parts.some((c) => next.has(c.key))) {
+      parts.filter((c) => c.basic && roleMay(c, user.role)).forEach((c) => next.add(c.key));
+    }
+    if (!parts.some((c) => next.has(c.key))) next.delete(parent.key);
   }
   return [...next];
 }

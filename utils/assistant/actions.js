@@ -4,7 +4,7 @@ const { LEAVE_TYPES } = require("../leave");
 const notSuperadmin = (role) => role !== "superadmin";
 const mcqStaff = (role, orgType) => orgType === "academy" && ["org_admin", "teacher"].includes(role);
 const mcqMember = (role, orgType) => orgType === "academy" && notSuperadmin(role);
-const claimant = (role, orgType) => orgType === "company" && ["employee", "manager", "org_admin"].includes(role);
+const claimant = (role) => !["student", "superadmin"].includes(role);
 const schoolStaff = (role) => ["org_admin", "manager", "teacher"].includes(role);
 const academy = (feature, roles) => (role, orgType, features) => orgType === "academy" && features?.[feature] !== false && roles.includes(role);
 const enquiryStaff = (role, _orgType, features, tools) => features?.crm !== false && tools?.crm !== false && ["org_admin", "manager", "teacher", "employee"].includes(role);
@@ -97,17 +97,6 @@ const ACTIONS = {
       { name: "startDate", label: "Start date", type: "date", required: true },
       { name: "endDate", label: "End date", type: "date", required: true },
       { name: "reason", label: "Reason", type: "textarea", required: true },
-    ],
-  },
-  reimbursement: {
-    label: "Reimbursement claim",
-    path: "/api/reimbursements",
-    page: "reimbursements",
-    allowed: claimant,
-    fields: [
-      { name: "type", label: "Claim type", type: "text", required: true },
-      { name: "amount", label: "Amount", type: "number", required: true },
-      { name: "description", label: "Description", type: "textarea", required: true },
     ],
   },
   enquiry: {

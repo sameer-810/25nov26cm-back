@@ -312,12 +312,12 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
         // createMember's own checks run in full on a real import; for the preview, once is enough to catch
         // anything about the organization itself, since everything per row was checked above.
         if (dryRun) {
-          if (!memberRulesChecked) await createMember(user.role, organizationId, input, { dryRun, userId });
+          if (!memberRulesChecked) await createMember(user.role, organizationId, input, { dryRun, userId, asStudent: true });
           memberRulesChecked = true;
         }
         else {
           await fees.inTransaction(async (session) => {
-            const { user: student } = await createMember(user.role, organizationId, input, { session, userId });
+            const { user: student } = await createMember(user.role, organizationId, input, { session, userId, asStudent: true });
             if (course || joined) await User.updateOne({ _id: student._id }, { $set: { course, joiningDate: joined } }, { session });
             if (plan) await createInvoice({ organizationId, student, name, course, plan, joined, dueDate, today, actorId: user._id, session });
             await StudentImport.create([{ organizationId, studentId: student._id, importedBy: user._id, ...record }], { session });

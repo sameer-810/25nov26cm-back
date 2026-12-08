@@ -1,5 +1,6 @@
 const express = require("express");
 const crypto = require("crypto");
+const { recordBatchChange } = require("../utils/academy/batchMembership");
 const { currentConnection } = require("../utils/tenancy");
 const Admission = require("../models/Admission");
 const Enquiry = require("../models/Enquiry");
@@ -137,10 +138,12 @@ async function usernameFor(email) {
 router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
   const { organizationId, role } = req.user;
   const { _id: id } = await loadAdmission(req);
+  let enrolledIn;
   const session = await currentConnection().startSession();
   let result;
   try {
     await session.withTransaction(async () => {
+      enrolledIn = null; // a retried transaction starts again
       const admission = await Admission.findOneAndUpdate(
         { _id: id, organizationId, isActive: true, status: "approved" },
         { status: "enrolled" },
@@ -150,7 +153,7 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
         result = null;
         return;
       }
-      const batch = await Batch.findOne({ _id: admission.batchId, organizationId, isActive: true }).select("teacherId").session(session);
+      const batch = await Batch.findOne({ _id: admission.batchId, organizationId, isActive: true }).select("teacherId organizationId").session(session);
       if (!batch) throw httpError(409, "The batch is no longer active. Choose another batch first");
       const username = await usernameFor(admission.email);
       const { user, tempPassword } = await createMember(role, organizationId, {
@@ -162,7 +165,7 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
         education: admission.education,
         parentWhatsapp: admission.parentPhone,
         role: "student",
-      }, { session, assignedTeacher: batch.teacherId });
+      }, { session, assignedTeacher: batch.teacherId, asStudent: true });
       admission.studentId = user._id;
       await admission.save({ session });
       await Batch.updateOne({ _id: batch._id }, { $addToSet: { students: user._id } }, { session });
@@ -170,10 +173,13 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
         await Enquiry.updateOne({ _id: admission.enquiryId, organizationId }, { status: "completed" }, { session });
       }
       result = { admission, student: { _id: user._id, username, name: personName(user) }, tempPassword };
+      enrolledIn = batch;
     });
   } finally {
     await session.endSession();
   }
+  // After the transaction: the history and any lectures already scheduled for the batch.
+  if (enrolledIn) await recordBatchChange(enrolledIn, [result.student._id], [], req.user._id);
 
   if (result) return res.status(201).json({ ...result, admission: await result.admission.populate(POPULATE) });
 

@@ -39,6 +39,8 @@ const userSchema = new mongoose.Schema(
     emergencyContactName: { type: String, trim: true, default: "" },
     emergencyContactPhone: { type: String, trim: true, default: "" },
     joiningDate: { type: String, default: "" },
+    // Courses a student is enrolled in, whether or not a batch is arranged yet (their batches add theirs).
+    courseIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Course" }],
     // A student's course as the academy writes it (e.g. from the student import); batches link real courses.
     course: { type: String, trim: true, default: "" },
     employmentType: { type: String, default: "" },

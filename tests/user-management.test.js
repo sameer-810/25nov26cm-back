@@ -1,7 +1,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
-const { startServer, makeClient, buildWorld, login, TEST_DB_PREFIX } = require("./helpers");
+const { startServer, makeClient, buildWorld, login, createUser, TEST_DB_PREFIX } = require("./helpers");
 
 let server;
 let api;
@@ -23,13 +23,19 @@ const newUser = (token, fields) => {
   const username = `um${n}${w.tag}`;
   return api.post("/api/users", { token, body: { username, email: `${username}@example.test`, firstName: "U", lastName: `M${n}`, password: "Passw0rd#12", mustChangePassword: false, ...fields } });
 };
+// Students join through Admissions or the student sheet import; the helper uses the import.
+const newStudent = async (token, fields = {}) => {
+  n += 1;
+  const made = await createUser(api, token, { username: `um${n}${w.tag}`, firstName: "U", lastName: `M${n}`, role: "student", ...fields }, { loginAs: false, tools: false });
+  return { status: 201, body: made };
+};
 const setCodes = (token, body) => api.put("/api/policy/org-settings", { token, body });
 const me = async (token) => (await api.get("/api/auth/me", { token })).body.permissions;
 
 describe("automatic user IDs", () => {
   test("new members are numbered from the organization's prefix; the client can't choose or change one", async () => {
     assert.equal((await setCodes(w.adminB, { memberCodePrefix: "stu-", memberCodeDigits: 4 })).status, 200);
-    const first = await newUser(w.adminB, { role: "student", education: "Grade 10", userId: "HACK-1" });
+    const first = await newUser(w.adminB, { role: "teacher", userId: "HACK-1" });
     assert.equal(first.status, 201, JSON.stringify(first.body));
     assert.match(first.body.user.userId, /^STU-\d{4}$/);
     const second = await newUser(w.adminB, { role: "teacher" });
@@ -101,29 +107,36 @@ describe("automatic user IDs", () => {
     assert.equal(idOf("a"), "EMP051");
     assert.equal(idOf("b"), "EMP052", "a blank User ID gets the next free number, skipping EMP051");
   });
+
+  test("the member import refuses a student row; students join through Admissions", async () => {
+    const rows = [{ firstName: "Imp", lastName: "Stu", username: `impstu${w.tag}`, email: `impstu${w.tag}@example.test`, role: "Student", education: "Grade 9" }];
+    const done = (await api.post("/api/users/import", { token: w.adminA, body: { rows } })).body;
+    assert.equal(done.created, 0);
+    assert.match(done.failed[0].message, /through Admissions/);
+  });
 });
 
 describe("current education", () => {
-  test("is required for students only, when creating", async () => {
-    const student = await newUser(w.adminA, { role: "student" });
+  test("Add Member never creates a student; other roles need no education", async () => {
+    const student = await newUser(w.adminA, { role: "student", education: "Grade 10" });
     assert.equal(student.status, 400);
-    assert.match(student.body.message, /Current Education is required/);
-    assert.equal((await newUser(w.adminA, { role: "student", education: "   " })).status, 400);
+    assert.match(student.body.message, /through Admissions/);
     assert.equal((await newUser(w.adminA, { role: "teacher" })).status, 201);
     assert.equal((await newUser(w.adminC, { role: "employee" })).status, 201);
     assert.equal((await newUser(w.adminC, { role: "manager" })).status, 201);
   });
 
   test("editing follows the same rule without breaking older students", async () => {
-    const student = await newUser(w.adminA, { role: "student", education: "BSc" });
+    const student = await newStudent(w.adminA, { education: "BSc" });
     const id = student.body.user._id;
     assert.equal((await api.put(`/api/users/${id}`, { token: w.adminA, body: { education: "" } })).status, 400);
     assert.equal((await api.put(`/api/users/${id}`, { token: w.adminA, body: { education: "MSc" } })).status, 200);
 
-    // A teacher with no education can't become a student until it is filled in.
+    // Nobody becomes a student by a role change: students join through Admissions.
     const teacher = await newUser(w.adminA, { role: "teacher" });
-    assert.equal((await api.put(`/api/users/${teacher.body.user._id}`, { token: w.adminA, body: { role: "student" } })).status, 400);
-    assert.equal((await api.put(`/api/users/${teacher.body.user._id}`, { token: w.adminA, body: { role: "student", education: "BA" } })).status, 200);
+    const changed = await api.put(`/api/users/${teacher.body.user._id}`, { token: w.adminA, body: { role: "student", education: "BA" } });
+    assert.equal(changed.status, 400);
+    assert.match(changed.body.message, /through Admissions/);
 
     // An older student saved with no education can still be edited, as long as the field stays empty.
     const legacy = w.s2.user._id;
@@ -267,8 +280,7 @@ describe("Access Management on Edit Member", () => {
   });
 
   test("a role that can't have a module still sees all six, with the others shown as unavailable and refused", async () => {
-    const created = await newUser(w.adminA, { role: "student", education: "Grade 9" });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const created = await newStudent(w.adminA, { education: "Grade 9" });
     const id = created.body.user._id;
     const listed = (await api.get(`/api/tool-access/permissions/${id}`, { token: w.adminA })).body.permissions.filter((p) => p.isModule);
     assert.equal(listed.length, 6);

@@ -349,7 +349,8 @@ describe("pages and drafts", () => {
     assert.equal(await offered(w.s1.token, "approve_leave"), undefined);
     assert.equal(await offered(w.s1.token, "constructor"), undefined);
     assert.equal(await offered(w.s1.token, "leave_request"), "leave_request");
-    assert.equal(await offered(w.e1.token, "reimbursement"), "reimbursement");
+    // Claims need approvers chosen on the page, so the assistant no longer drafts them.
+    assert.equal(await offered(w.e1.token, "reimbursement"), undefined);
     assert.equal(await offered(w.adminA, "mcq_test"), "mcq_test");
   });
 
@@ -357,7 +358,7 @@ describe("pages and drafts", () => {
     assert.equal((await api.post("/api/mcq/questions", { token: w.s1.token, body: question })).status, 403);
   });
 
-  test("leave, test and claim drafts save for the signed-in user", async () => {
+  test("leave and test drafts save for the signed-in user", async () => {
     const leave = await ask(w.s1.token, reply({ action: { key: "leave_request", values: { leaveType: "sick", startDate: "2031-03-03", endDate: "2031-03-03", reason: "Fever" } } }));
     assert.equal((await ok(api.post(leave.actions[0].path, { token: w.s1.token, body: draft(leave) }), 201)).userId, w.s1.user._id);
 
@@ -365,8 +366,6 @@ describe("pages and drafts", () => {
     const body = Object.fromEntries(Object.entries(draft(exam)).filter(([, value]) => value !== ""));
     assert.equal((await ok(api.post(exam.actions[0].path, { token: w.teacher1.token, body }), 201)).status, "DRAFT");
 
-    const claim = await ask(w.e1.token, reply({ action: { key: "reimbursement", values: { type: "Travel", amount: 250, description: "Taxi" } } }));
-    assert.equal((await ok(api.post(claim.actions[0].path, { token: w.e1.token, body: draft(claim) }), 201)).amount, 250);
   });
 
   test("several drafts arrive together, and forbidden ones and extras are dropped", async () => {

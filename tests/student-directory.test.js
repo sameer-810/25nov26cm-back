@@ -91,8 +91,9 @@ describe("assigning students", () => {
     const inBatch = await ok(directory(w.adminA, `?batchId=${batch1._id}`));
     assert.equal(inBatch.students.length, 2);
     const history = await ok(api.get(`/api/students/${w.s2.user._id}/assignments`, { token: w.adminA }));
-    assert.deepEqual(history.map((h) => h.kind).sort(), ["batch_added", "teacher_set"]);
-    assert.ok(history.every((h) => h.by === "Mem Ber"));
+    // Joining "Dir B" when that batch was created is in the history too.
+    assert.deepEqual(history.map((h) => `${h.kind}:${h.batch}`).sort(), ["batch_added:Dir A", "batch_added:Dir B", "teacher_set:"]);
+    assert.ok(history.filter((h) => h.batch !== "Dir B").every((h) => h.by === "Mem Ber"));
     const out = await ok(api.post("/api/students/assign", { token: w.adminA, body: { studentIds: [w.s2.user._id], batchId: batch1._id, batchAction: "remove" } }));
     assert.equal(out.removed, 1);
   });

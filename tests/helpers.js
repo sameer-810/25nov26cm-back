@@ -192,12 +192,30 @@ async function createOrg(api, superToken, { name, type, adminUsername, adminPass
 }
 
 // Creates a user as `actorToken` and returns { user, password, token }.
+// Students can't be added with Add Member (they join through Admissions), so a test student comes in
+// through the admin's student sheet import, a real path for existing students; any other given fields
+// are then set with Edit Member, as an admin would.
+async function createStudent(api, actorToken, fields, password) {
+  const email = fields.email || `${fields.username}@example.test`;
+  const imported = await api.post("/api/users/import-students", {
+    token: actorToken,
+    body: { dryRun: false, fileName: "test-students.xlsx", rows: [{ row: 2, username: fields.username, password, name: `${fields.firstName} ${fields.lastName}`, email, education: fields.education || "Grade 12" }] },
+  });
+  if (imported.status !== 201 || imported.body.created !== 1) throw new Error(`createStudent ${fields.username} failed: ${imported.status} ${JSON.stringify(imported.body)}`);
+  const list = await api.get("/api/users?role=student", { token: actorToken });
+  const user = list.body.find((u) => u.username === String(fields.username).toLowerCase());
+  const extra = { firstName: fields.firstName, lastName: fields.lastName, mustChangePassword: fields.mustChangePassword === true };
+  for (const key of ["biometricId", "phone", "location", "studentWhatsapp", "parentWhatsapp"]) if (fields[key] !== undefined) extra[key] = fields[key];
+  const updated = await api.put(`/api/users/${user._id}`, { token: actorToken, body: extra });
+  if (updated.status !== 200) throw new Error(`createStudent ${fields.username} update failed: ${updated.status} ${JSON.stringify(updated.body)}`);
+  return { status: 201, body: { user: updated.body.user || updated.body } };
+}
+
 async function createUser(api, actorToken, fields, { loginAs = true, tools = true } = {}) {
   const password = fields.password || "Member#2026a";
-  const res = await api.post("/api/users", {
+  const res = fields.role === "student" ? await createStudent(api, actorToken, fields, password) : await api.post("/api/users", {
     token: actorToken,
-    // Students must have Current Education.
-    body: { password, mustChangePassword: false, email: `${fields.username}@example.test`, ...(fields.role === "student" ? { education: "Grade 12" } : {}), ...fields },
+    body: { password, mustChangePassword: false, email: `${fields.username}@example.test`, ...fields },
   });
   if (res.status !== 201) throw new Error(`createUser ${fields.username} failed: ${res.status} ${JSON.stringify(res.body)}`);
   // Tickets and the CRM are opened per member by the admin; most suites assume members have both.

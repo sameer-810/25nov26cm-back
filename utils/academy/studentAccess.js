@@ -29,7 +29,7 @@ const canEditStudents = (user) => isAdmin(user) || can(user, "editStudents");
 
 // The students among `ids` this person may act on; any other id is refused as not found.
 async function assertVisibleStudents(user, ids) {
-  const students = await User.find({ _id: { $in: ids }, organizationId: user.organizationId, role: "student" }).select("_id assignedTeacher").lean();
+  const students = await User.find({ _id: { $in: ids }, organizationId: user.organizationId, role: "student" }).select("_id assignedTeacher courseIds").lean();
   if (students.length !== new Set(ids.map(String)).size) throw httpError(404, "Student not found");
   const scope = await studentScope(user);
   if (scope) {

@@ -12,6 +12,7 @@ const { isObjectId, httpError } = require("../utils/identity");
 const { isValidDateString } = require("../utils/dates");
 const { assertInOrganization, assertOrgUsers, pick } = require("../utils/refs");
 const { batchScope } = require("../utils/academy/courseAccess");
+const { recordBatchChange } = require("../utils/academy/batchMembership");
 
 router.use(authMiddleware);
 
@@ -80,7 +81,7 @@ router.post("/", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
   const { organizationId, role, _id } = req.user;
   const { courseId, batchName, startDate, schedule, students, status } = req.body;
   if (!courseId || !batchName || !startDate) {
-    return res.status(400).json({ message: "courseId, batchName and startDate are required" });
+    return res.status(400).json({ message: "Choose a course, enter a batch name and pick a start date" });
   }
   const [course] = await assertInOrganization(Course, courseId, organizationId, "courseId");
   const endDate = req.body.endDate || await courseEndDate(course, organizationId, startDate);
@@ -105,6 +106,7 @@ router.post("/", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
     students: studentIds,
     status: status || "upcoming",
   });
+  await recordBatchChange(batch, batch.students.map(String), [], _id);
   return res.status(201).json(batch);
 }));
 
@@ -130,9 +132,12 @@ router.put("/:id", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) =>
   if (req.body.students !== undefined) {
     fields.students = await assertOrgUsers(req.body.students, organizationId, "students", { roles: ["student"] });
   }
+  const before = batch.students.map(String);
   Object.assign(batch, fields);
   validateDates(batch.startDate, batch.endDate);
   await batch.save();
+  const after = batch.students.map(String);
+  await recordBatchChange(batch, after.filter((id) => !before.includes(id)), before.filter((id) => !after.includes(id)), _id);
   return res.json(batch);
 }));
 
