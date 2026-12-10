@@ -298,6 +298,14 @@ router.put("/:id", asyncHandler(async (req, res) => {
     }
     accessChange = describeChange(effectiveAccess(target, org?.type), update.access);
   }
+  if (req.body.crmScope !== undefined) {
+    if (!["superadmin", "org_admin"].includes(actorRole)) return res.status(403).json({ message: "Only an admin can change permissions" });
+    if (isSelf) return res.status(403).json({ message: "You cannot change your own lead access" });
+    const crmScope = String(req.body.crmScope ?? "");
+    if (!User.schema.path("crmScope").enumValues.includes(crmScope)) return res.status(400).json({ message: "crmScope must be all, assigned, own or empty" });
+    if (crmScope !== (target.crmScope || "")) accessChange = [accessChange, `crmScope=${crmScope || "role default"}`].filter(Boolean).join(", ");
+    update.crmScope = crmScope;
+  }
   // Only an employee reports to a manager.
   if (finalRole !== "employee" && target.managerId && update.managerId === undefined) update.managerId = null;
 

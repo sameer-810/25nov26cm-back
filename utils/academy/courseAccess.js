@@ -15,11 +15,15 @@ async function assertCanEditCourse(user, course) {
   if (!(await canEditCourse(user, course))) throw httpError(403, "Only the course's creator, its batch teachers or an admin can change this course");
 }
 
+// Managing any batch (create, edit, archive, its teacher and students) is the admin's, and anyone's
+// given "Manage Batches". A teacher without it still creates and edits the batches they teach.
+const canManageBatches = (user) => user.role === "org_admin" || (user.role !== "student" && can(user, "manageBatches"));
+
 // The batches a person sees, as a filter: admins and managers see all of them, teachers the ones they
 // teach, students the ones they are in. "All Batches" widens a teacher's view, and an Employee or
 // Member account given "Batches" sees every batch, read only.
 function batchScope(user) {
-  if (["org_admin", "manager"].includes(user.role) || can(user, "allBatches")) return {};
+  if (["org_admin", "manager"].includes(user.role) || can(user, "allBatches") || canManageBatches(user)) return {};
   if (user.role === "teacher") return { teacherId: user._id };
   if (user.role !== "student" && can(user, "batches")) return {};
   return { students: user._id };
@@ -27,7 +31,7 @@ function batchScope(user) {
 
 // The Batches and Syllabus pages come with Lectures, or with their own switch for other roles.
 function assertPageAccess(user, key) {
-  if (!can(user, "lectures") && !can(user, key)) throw httpError(403, "Ask your admin for access to this page");
+  if (!can(user, "lectures") && !can(user, key) && !canManageBatches(user)) throw httpError(403, "Ask your admin for access to this page");
 }
 
 // The courses whose syllabus a person sees: null means every course. Otherwise the courses of
@@ -41,4 +45,4 @@ async function syllabusCourseIds(user) {
   return ids;
 }
 
-module.exports = { canEditCourse, assertCanEditCourse, batchScope, assertPageAccess, syllabusCourseIds };
+module.exports = { canManageBatches, canEditCourse, assertCanEditCourse, batchScope, assertPageAccess, syllabusCourseIds };

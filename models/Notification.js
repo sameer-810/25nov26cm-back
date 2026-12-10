@@ -10,6 +10,12 @@ const notificationSchema = new mongoose.Schema(
     message: { type: String, default: "" },
     isRead: { type: Boolean, default: false },
     relatedId: { type: mongoose.Schema.Types.ObjectId },
+    // Which sound the apps play: a short beep, the reminder tone, or the ticket alert that repeats
+    // until the person acknowledges it or opens the ticket (acknowledgedAt).
+    category: { type: String, enum: ["normal", "reminder", "ticket_assigned"], default: "normal" },
+    // Display details for the popup (ticket key, subject, priority, who assigned it; reminder time).
+    meta: { type: mongoose.Schema.Types.Mixed },
+    acknowledgedAt: Date,
   },
   { timestamps: true }
 );

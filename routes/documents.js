@@ -11,6 +11,7 @@ const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { canManageRole } = require("../utils/roles");
+const { logActivity } = require("../utils/activityLogger");
 const { escapeHtml, escapeXml, safeFilename, resolveUploadPath } = require("../utils/uploads");
 
 const router = express.Router();
@@ -147,7 +148,7 @@ function sendAttachment(res, contentType, filename, body) {
   return res.send(body);
 }
 
-router.post("/generate", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHandler(async (req, res) => {
+router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (req, res) => {
   const { role, organizationId } = req.user;
   const { templateId, userId, autoFill, format, salaryStructureId } = req.body;
 
@@ -175,6 +176,7 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager", "teacher"), a
   if (String(targetUser._id) !== String(req.user._id) && !canManageRole(role, targetUser.role)) {
     return res.status(403).json({ message: "You cannot generate documents for this user" });
   }
+  await logActivity(req.user._id, organizationId, "document_generated", `${template.title} for ${targetUser.username || targetUser.email}`.slice(0, 500), req.ip);
 
   let salaryPlaceholders = {};
   if (salaryStructureId) {

@@ -1,4 +1,5 @@
 const express = require("express");
+const Notification = require("../../models/Notification");
 const multer = require("multer");
 const path = require("path");
 const crypto = require("crypto");
@@ -216,6 +217,8 @@ router.post("/bulk", asyncHandler(async (req, res) => {
 
 router.get("/:id", asyncHandler(async (req, res) => {
   const { ticket, manages, ctx } = await loadTicket(req);
+  // Opening the ticket is acknowledging its assignment alert: the sound stops on every device.
+  await Notification.updateMany({ userId: req.user._id, relatedId: ticket._id, category: "ticket_assigned", acknowledgedAt: null }, { $set: { acknowledgedAt: new Date(), isRead: true } });
   const related = [...ticket.relatedIds];
   await ticket.populate([...POPULATE.map(([path_, select]) => ({ path: path_, select })), { path: "relatedIds", select: "ticketKey subject status" }, { path: "cc", select: "firstName lastName" }, { path: "watchers", select: "firstName lastName" }, { path: "parentId", select: "ticketKey subject status" }]);
   const events = await TicketEvent.find({ ticketId: ticket._id, ...(manages ? {} : { kind: { $in: PUBLIC_EVENTS } }) })

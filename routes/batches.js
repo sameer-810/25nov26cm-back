@@ -6,17 +6,19 @@ const Course = require("../models/Course");
 const CourseTopic = require("../models/CourseTopic");
 const { endDateFor } = require("../utils/academy/duration");
 const User = require("../models/User");
-const { authMiddleware, roleMiddleware } = require("../middleware/auth");
+const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { isValidDateString } = require("../utils/dates");
 const { assertInOrganization, assertOrgUsers, pick } = require("../utils/refs");
-const { batchScope } = require("../utils/academy/courseAccess");
+const { batchScope, canManageBatches } = require("../utils/academy/courseAccess");
 const { recordBatchChange } = require("../utils/academy/batchMembership");
 
 router.use(authMiddleware);
 
-const STAFF = ["org_admin", "teacher"];
+// Saving a batch: whoever manages batches, and a teacher for the batches they teach.
+const savesBatches = (req, _res, next) => next(canManageBatches(req.user) || req.user.role === "teacher" ? undefined : httpError(403, "Ask your admin for the Manage Batches permission"));
+const managesBatches = (req, _res, next) => next(canManageBatches(req.user) ? undefined : httpError(403, "Ask your admin for the Manage Batches permission"));
 const STAFF_VIEW = "firstName lastName email";
 const STUDENT_VIEW = "firstName lastName";
 const canSeeContacts = (role) => ["org_admin", "teacher", "manager"].includes(role);
@@ -44,12 +46,12 @@ router.get("/", asyncHandler(async (req, res) => {
 }));
 
 // Students and teachers to pick from on the Batches page; only people who can save a batch need them.
-router.get("/people", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
+router.get("/people", savesBatches, asyncHandler(async (req, res) => {
   const people = await User.find({ organizationId: req.user.organizationId, role: { $in: ["student", "teacher", "org_admin"] }, isActive: true })
     .select("firstName lastName userId role").sort({ firstName: 1 }).limit(2000).lean();
   return res.json({
     students: people.filter((p) => p.role === "student"),
-    teachers: req.user.role === "org_admin" ? people.filter((p) => p.role !== "student") : [],
+    teachers: canManageBatches(req.user) ? people.filter((p) => p.role !== "student") : [],
   });
 }));
 
@@ -77,8 +79,9 @@ function validateDates(startDate, endDate) {
   if (endDate < startDate) throw httpError(400, "End date cannot be before start date");
 }
 
-router.post("/", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
-  const { organizationId, role, _id } = req.user;
+router.post("/", savesBatches, asyncHandler(async (req, res) => {
+  const { organizationId, _id } = req.user;
+  const manages = canManageBatches(req.user);
   const { courseId, batchName, startDate, schedule, students, status } = req.body;
   if (!courseId || !batchName || !startDate) {
     return res.status(400).json({ message: "Choose a course, enter a batch name and pick a start date" });
@@ -88,8 +91,8 @@ router.post("/", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
   if (!endDate) return res.status(400).json({ message: "Set the course's duration (e.g. 3 months) on the Syllabus page, or choose an end date" });
   validateDates(startDate, endDate);
 
-  // A teacher can only create batches for themselves.
-  const requestedTeacher = role === "teacher" ? String(_id) : req.body.teacherId;
+  // A teacher who doesn't manage batches can only create them for themselves.
+  const requestedTeacher = manages ? req.body.teacherId : String(_id);
   if (!requestedTeacher) return res.status(400).json({ message: "teacherId is required" });
 
   const [teacherId] = await assertOrgUsers(requestedTeacher, organizationId, "teacherId", { roles: ["teacher", "org_admin"] });
@@ -110,11 +113,12 @@ router.post("/", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
   return res.status(201).json(batch);
 }));
 
-router.put("/:id", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) => {
+router.put("/:id", savesBatches, asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Batch not found" });
-  const { organizationId, role, _id } = req.user;
+  const { organizationId, _id } = req.user;
+  const manages = canManageBatches(req.user);
   const filter = { _id: req.params.id, organizationId };
-  if (role === "teacher") filter.teacherId = _id;
+  if (!manages) filter.teacherId = _id;
 
   const batch = await Batch.findOne(filter);
   if (!batch) return res.status(404).json({ message: "Batch not found" });
@@ -126,8 +130,16 @@ router.put("/:id", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) =>
     if (end) fields.endDate = end;
   }
   if (req.body.isActive !== undefined) {
-    if (role !== "org_admin") return res.status(403).json({ message: "Only organization admins can archive a batch" });
+    if (!manages) return res.status(403).json({ message: "Archiving a batch needs the Manage Batches permission" });
     fields.isActive = Boolean(req.body.isActive);
+  }
+  // Its course and teacher change only for people who manage batches. Lectures and attendance already
+  // recorded keep the teacher and course they were recorded with.
+  if (manages && req.body.teacherId !== undefined && String(req.body.teacherId) !== String(batch.teacherId)) {
+    [fields.teacherId] = await assertOrgUsers(req.body.teacherId, organizationId, "teacherId", { roles: ["teacher", "org_admin"] });
+  }
+  if (manages && req.body.courseId !== undefined && String(req.body.courseId) !== String(batch.courseId)) {
+    [fields.courseId] = await assertInOrganization(Course, req.body.courseId, organizationId, "courseId");
   }
   if (req.body.students !== undefined) {
     fields.students = await assertOrgUsers(req.body.students, organizationId, "students", { roles: ["student"] });
@@ -141,7 +153,7 @@ router.put("/:id", ...roleMiddleware(...STAFF), asyncHandler(async (req, res) =>
   return res.json(batch);
 }));
 
-router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+router.delete("/:id", managesBatches, asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Batch not found" });
   const batch = await Batch.findOneAndUpdate(
     { _id: req.params.id, organizationId: req.user.organizationId },

@@ -174,6 +174,8 @@ app.use("/api/tenant-migration", require("./routes/tenantMigration"));
 app.use("/api/tenant-storage", require("./routes/tenantStorage"));
 app.use("/api/enquiries", enquiryRoutes);
 app.use("/api/admissions", admissionRoutes);
+app.use("/api/referrals", require("./routes/referrals"));
+app.use("/api/reminders", require("./routes/reminders"));
 app.use("/api/fees", feeRoutes);
 app.use("/api/lectures", lectureRoutes);
 app.use("/api/progress", require("./routes/progress"));

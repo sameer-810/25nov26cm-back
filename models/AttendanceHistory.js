@@ -12,12 +12,16 @@ const attendanceHistorySchema = new mongoose.Schema(
     previousStatus: { type: String },
     newStatus: { type: String, required: true },
     reason: { type: String, default: "" },
+    // The day the record is for, and the batch the editor was working in, when they chose one.
+    date: { type: String, default: "" },
+    batchId: { type: mongoose.Schema.Types.ObjectId, ref: "Batch", default: null },
     editedAt: { type: Date, default: Date.now },
   },
   { timestamps: true }
 );
 
 attendanceHistorySchema.index({ attendanceId: 1 });
+attendanceHistorySchema.index({ organizationId: 1, userId: 1, editedAt: -1 });
 attendanceHistorySchema.index({ organizationId: 1, editedAt: -1 });
 
 module.exports = tenantModel("AttendanceHistory", attendanceHistorySchema);

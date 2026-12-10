@@ -1,5 +1,6 @@
 const express = require("express");
 const Notification = require("../models/Notification");
+const User = require("../models/User");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId } = require("../utils/identity");
@@ -52,6 +53,36 @@ router.put("/:id/read", asyncHandler(async (req, res) => {
   );
   if (!notif) return res.status(404).json({ message: "Notification not found" });
   return res.json(notif);
+}));
+
+// Stops a ticket alert on every device: the person saw it. Only their own notifications.
+router.put("/:id/ack", asyncHandler(async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Notification not found" });
+  const notif = await Notification.findOneAndUpdate(
+    { _id: req.params.id, userId: req.user._id },
+    { $set: { isRead: true }, $min: { acknowledgedAt: new Date() } },
+    { new: true }
+  );
+  if (!notif) return res.status(404).json({ message: "Notification not found" });
+  return res.json(notif);
+}));
+
+// The mobile app registers its Expo push token for the signed-in person. A token moves to whoever
+// signs in on that phone last, so a shared phone never gets someone else's alerts.
+const TOKEN = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,100}\]$/;
+router.post("/push-token", asyncHandler(async (req, res) => {
+  const token = String(req.body.token || "");
+  if (!TOKEN.test(token)) return res.status(400).json({ message: "Invalid push token" });
+  const platform = ["android", "ios"].includes(req.body.platform) ? req.body.platform : "";
+  await User.updateMany({ _id: { $ne: req.user._id }, "pushTokens.token": token }, { $pull: { pushTokens: { token } } });
+  await User.updateOne({ _id: req.user._id }, { $pull: { pushTokens: { token } } });
+  await User.updateOne({ _id: req.user._id }, { $push: { pushTokens: { $each: [{ token, platform, updatedAt: new Date() }], $slice: -5 } } });
+  return res.json({ message: "Registered" });
+}));
+
+router.delete("/push-token", asyncHandler(async (req, res) => {
+  await User.updateOne({ _id: req.user._id }, { $pull: { pushTokens: { token: String(req.body?.token || req.query.token || "") } } });
+  return res.json({ message: "Removed" });
 }));
 
 module.exports = router;

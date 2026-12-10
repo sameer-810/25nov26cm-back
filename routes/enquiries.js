@@ -9,7 +9,7 @@ const { isObjectId, httpError } = require("../utils/identity");
 const { assertInOrganization, assertOrgUsers } = require("../utils/refs");
 const { getOrgToday } = require("../utils/orgTime");
 const { sendCsv } = require("../utils/csv");
-const { findDuplicate } = require("../utils/leads");
+const { findDuplicate, notifyNewLead } = require("../utils/leads");
 const { createNotification } = require("../utils/notifier");
 const { escapeRegex } = require("../utils/mcq/scope");
 const { requireCrm, CRM_ROLES, crmStaff, allowRoles, personName, optionalText, requiredText, oneOf, dateOrEmpty, emailOrEmpty, pageOf } = require("../utils/academy/access");
@@ -19,6 +19,8 @@ const { teamMemberIds } = require("../utils/team");
 const { importLeads } = require("../utils/leadImport");
 const { assignByRotation } = require("../utils/leadRotation");
 const { can } = require("../utils/permissions");
+const { logActivity } = require("../utils/activityLogger");
+const { createReminder } = require("../utils/reminders");
 
 const router = express.Router();
 const STATUSES = Enquiry.schema.path("status").enumValues;
@@ -33,16 +35,28 @@ const withStage = (lead) => ({ ...lead, stage: stageOf(lead.status) });
 // In a company, a manager supervises their own employees (and employees nobody manages
 // yet, as on the Members page). Academies have no such link, so their managers see every
 // lead. The team's ids are read once per request.
+// Teachers and employees are the telecallers: they see only leads assigned to them.
+const OWN_ONLY = ["teacher", "employee", "member"];
+
+// Which leads a person sees: "all"; "assigned" (assigned to them); "own" (created by them); or "role",
+// a manager's default (their team in a company, everything in an academy). An admin's per-person
+// setting (user.crmScope) comes first, then the "All Leads" permission, then the role.
+const crmScopeOf = (user) => {
+  if (user.role === "org_admin") return "all";
+  if (user.crmScope) return user.crmScope;
+  if (can(user, "crmAllLeads")) return "all";
+  return OWN_ONLY.includes(user.role) ? "assigned" : "role";
+};
+// Limited to their own leads: they can't list colleagues or reassign without "Transfer leads".
+const ownOnly = (req) => ["assigned", "own"].includes(req.crmScope);
+
 const loadTeam = asyncHandler(async (req, _res, next) => {
-  if (req.user.role === "manager" && req.organization?.type === "company") req.team = [req.user._id, ...(await teamMemberIds(req.user))];
+  req.crmScope = crmScopeOf(req.user);
+  if (req.crmScope === "role" && req.user.role === "manager" && req.organization?.type === "company") req.team = [req.user._id, ...(await teamMemberIds(req.user))];
   next();
 });
 
 router.use(authMiddleware, requireCrm, allowRoles(...CRM_ROLES), loadTeam);
-
-// Teachers and employees are the telecallers: they see only leads assigned to them.
-const OWN_ONLY = ["teacher", "employee", "member"];
-const ownOnly = (user) => OWN_ONLY.includes(user.role);
 
 // Every query starts here: the organization; a telecaller's own leads; a manager's team's
 // leads plus unassigned ones and ones they created; an admin everything. Under $and, so
@@ -50,7 +64,8 @@ const ownOnly = (user) => OWN_ONLY.includes(user.role);
 const scope = (req) => {
   const { user } = req;
   const base = { organizationId: user.organizationId, isActive: true };
-  if (ownOnly(user)) return { ...base, assignedTo: user._id };
+  if (req.crmScope === "assigned") return { ...base, assignedTo: user._id };
+  if (req.crmScope === "own") return { ...base, createdBy: user._id };
   if (req.team) return { ...base, $and: [{ $or: [{ assignedTo: { $in: req.team } }, { assignedTo: null }, { createdBy: user._id }] }] };
   return base;
 };
@@ -97,7 +112,7 @@ function notifyAssignee(enquiry, actor, transferred = false) {
 
 // The people a lead can go to. A telecaller sees the list only with the "transfer leads" permission.
 router.get("/staff", asyncHandler(async (req, res) => {
-  if (ownOnly(req.user) && !can(req.user, "crmTransfer")) throw httpError(403, "Access denied");
+  if (ownOnly(req) && !can(req.user, "crmTransfer")) throw httpError(403, "Access denied");
   const staff = await crmStaff(req.user.organizationId);
   res.json(req.team ? staff.filter((person) => req.team.some((id) => String(id) === String(person._id))) : staff);
 }));
@@ -162,7 +177,7 @@ router.get("/", asyncHandler(async (req, res) => {
   else if (STAGES[query.stage]) filter.status = { $in: statusesOf(query.stage) };
   if (SOURCES.includes(query.source)) filter.source = query.source;
   if (isObjectId(String(query.courseId ?? ""))) filter.courseId = String(query.courseId);
-  if (!ownOnly(req.user) && isObjectId(String(query.assignedTo ?? ""))) filter.assignedTo = String(query.assignedTo);
+  if (!ownOnly(req) && isObjectId(String(query.assignedTo ?? ""))) filter.assignedTo = String(query.assignedTo);
   if (query.q) {
     const pattern = new RegExp(escapeRegex(String(query.q).slice(0, 100)), "i");
     filter.$or = [{ name: pattern }, { phone: pattern }, { email: pattern }];
@@ -184,6 +199,25 @@ router.get("/:id", asyncHandler(async (req, res) => {
   res.json(withStage((await enquiry.populate(POPULATE)).toObject()));
 }));
 
+// Takes an unassigned lead, e.g. from a "new enquiry" notification. Only people who see unassigned leads can.
+router.post("/:id/claim", asyncHandler(async (req, res) => {
+  const enquiry = await loadEnquiry(req);
+  const claimed = await Enquiry.findOneAndUpdate(
+    { _id: enquiry._id, assignedTo: null },
+    { $set: { assignedTo: req.user._id }, $push: { notes: { ...noteFrom(`Claimed by ${personName(req.user)}`, req.user, "assigned"), toUserId: req.user._id } } },
+    { new: true },
+  ).populate(POPULATE).lean();
+  if (!claimed) throw httpError(409, "Someone already has this lead");
+  await logActivity(req.user._id, req.user.organizationId, "lead_assigned", `${enquiry.name}: claimed by ${personName(req.user)}`, req.ip);
+  res.json(withStage(claimed));
+}));
+
+// A timed follow-up reminder on a lead the person can see. The reminder is theirs.
+router.post("/:id/reminders", asyncHandler(async (req, res) => {
+  const enquiry = await loadEnquiry(req);
+  res.status(201).json(await createReminder(req.user, { kind: "lead", refId: enquiry._id, subject: enquiry.name, dueAt: req.body.dueAt, note: optionalText(req.body.note, "Note", 500) }));
+}));
+
 // A hot lead becomes a ticket so the team works it with the ticket SLA and tasks.
 router.post("/:id/escalate", asyncHandler(async (req, res) => {
   const enquiry = await loadEnquiry(req);
@@ -195,7 +229,7 @@ router.post("/:id/escalate", asyncHandler(async (req, res) => {
   ].filter(Boolean).join("\n");
   const ticket = await tickets.createTicket(req.user, req.user.organizationId, {
     subject: `Hot lead: ${enquiry.name}`, description, urgency: "high", impact: "medium", type: "service_request",
-  }, { privileged: !ownOnly(req.user), source: "portal" });
+  }, { privileged: !ownOnly(req), source: "portal" });
   enquiry.ticketId = ticket._id;
   await enquiry.save();
   res.status(201).json({ ticket: { _id: ticket._id, ticketKey: ticket.ticketKey, status: ticket.status } });
@@ -226,7 +260,7 @@ router.post("/", asyncHandler(async (req, res) => {
   const duplicate = body.allowDuplicate === true ? null : await findDuplicate(organizationId, { phone, email });
   if (duplicate) return res.status(409).json({ message: `${duplicate.name} already has this phone number or email`, duplicateId: duplicate._id });
   // A teacher's own lead stays with them, or they could no longer open it.
-  const requested = ownOnly(req.user) ? String(_id) : body.assignedTo;
+  const requested = req.crmScope === "assigned" && !can(req.user, "crmTransfer") ? String(_id) : body.assignedTo;
   const assignedTo = await assigneeFrom(req, requested);
 
   const enquiry = await Enquiry.create({
@@ -245,6 +279,7 @@ router.post("/", asyncHandler(async (req, res) => {
   // Nobody chosen: the round-robin picks, when the admin has turned it on.
   if (!enquiry.assignedTo && await assignByRotation(enquiry)) await enquiry.save();
   else await notifyAssignee(enquiry, req.user);
+  await notifyNewLead(enquiry, req.user._id);
   res.status(201).json(enquiry);
 }));
 
@@ -269,8 +304,8 @@ router.put("/:id", asyncHandler(async (req, res) => {
   const reason = optionalText(body.transferReason, "Reason", 500);
   if (body.assignedTo !== undefined) {
     // A telecaller may hand their lead on only with the "transfer leads" permission, and never leave it unassigned.
-    if (ownOnly(user) && !can(user, "crmTransfer")) throw httpError(403, "Only an admin or manager can reassign a lead");
-    if (ownOnly(user) && !body.assignedTo) throw httpError(400, "Choose who takes the lead");
+    if (ownOnly(req) && !can(user, "crmTransfer")) throw httpError(403, "Only an admin or manager can reassign a lead");
+    if (ownOnly(req) && !body.assignedTo) throw httpError(400, "Choose who takes the lead");
     const assignedTo = await assigneeFrom(req, body.assignedTo);
     assigned = String(assignedTo || "") !== String(enquiry.assignedTo || "");
     update.assignedTo = assignedTo || null;
@@ -301,7 +336,11 @@ router.put("/:id", asyncHandler(async (req, res) => {
     if (duplicate) throw httpError(409, `${duplicate.name} already has this phone number or email`);
   }
   await enquiry.save();
-  if (assigned) await notifyAssignee(enquiry, user, !!previousOwner);
+  if (assigned) {
+    await notifyAssignee(enquiry, user, !!previousOwner);
+    await logActivity(user._id, user.organizationId, "lead_assigned", history[history.length - 1].body.slice(0, 500), req.ip);
+  }
+  if (update.status && update.status !== statusBefore) await logActivity(user._id, user.organizationId, "lead_status", `${enquiry.name}: ${statusBefore} → ${update.status}`.slice(0, 500), req.ip);
   res.json(withStage((await enquiry.populate(POPULATE)).toObject()));
 }));
 

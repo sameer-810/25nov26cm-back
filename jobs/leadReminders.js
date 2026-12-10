@@ -4,6 +4,7 @@ const Organization = require("../models/Organization");
 const { createNotification } = require("../utils/notifier");
 const { getOrgToday } = require("../utils/orgTime");
 const { OPEN_STATUSES } = require("../utils/leadStages");
+const { sendDueReminders } = require("../utils/reminders");
 
 const HOUR = 60 * 60 * 1000;
 
@@ -21,7 +22,9 @@ async function remindDueFollowUps(now = new Date()) {
     for (const lead of due) {
       const claimed = await Enquiry.updateOne({ _id: lead._id, remindedFor: { $ne: today } }, { remindedFor: today });
       if (!claimed.modifiedCount) continue;
-      await createNotification(lead.assignedTo, org._id, "enquiry", "Follow-up due", `${lead.name} (due ${lead.nextFollowUpDate})`, lead._id);
+      await createNotification(lead.assignedTo, org._id, "enquiry", "Follow-up due", `${lead.name} (due ${lead.nextFollowUpDate})`, lead._id, {
+        category: "reminder", meta: { kind: "lead", subject: lead.name, dueAt: lead.nextFollowUpDate, url: "/enquiries" },
+      });
       sent += 1;
     }
   }
@@ -32,6 +35,8 @@ function startLeadJobs() {
   const run = () => eachDatabase(remindDueFollowUps, "lead reminders");
   run();
   setInterval(run, HOUR);
+  // Timed reminders on leads and fee invoices (models/Reminder.js): checked every minute.
+  setInterval(() => eachDatabase(sendDueReminders, "reminders"), 60 * 1000);
 }
 
 module.exports = { remindDueFollowUps, startLeadJobs };

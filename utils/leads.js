@@ -2,7 +2,8 @@ const crypto = require("crypto");
 const Enquiry = require("../models/Enquiry");
 const LeadEvent = require("../models/LeadEvent");
 const LeadIntegration = require("../models/LeadIntegration");
-const { createNotification } = require("./notifier");
+const User = require("../models/User");
+const { createNotification, notifyMultiple } = require("./notifier");
 const { nextAssignee } = require("./leadRotation");
 
 const GRAPH_VERSION = () => process.env.META_GRAPH_VERSION || "v21.0";
@@ -101,6 +102,7 @@ async function receiveLead(integration, { externalId, fields, source, campaign =
       createdBy: integration.createdBy,
     });
     if (enquiry.assignedTo) await createNotification(enquiry.assignedTo, enquiry.organizationId, "enquiry", "New lead assigned to you", enquiry.name, enquiry._id);
+    await notifyNewLead(enquiry);
     await finish("created", { enquiryId: enquiry._id });
     await LeadIntegration.updateOne({ _id: integration._id }, { $set: { lastReceivedAt: new Date(), lastError: "" } });
     return { enquiryId: enquiry._id };
@@ -136,4 +138,16 @@ async function fetchMetaLead(leadgenId, accessToken) {
   };
 }
 
-module.exports = { hashToken, safeEqual, encrypt, decrypt, phoneKey, findDuplicate, contactFrom, receiveLead, recordFailedDelivery, fetchMetaLead };
+// A new enquiry reaches the people who hand leads out: managers and anyone with "All Leads" (e.g. an
+// Arranger). They can claim it or assign it. The person who entered it, and its assignee, are skipped.
+async function notifyNewLead(enquiry, actorId) {
+  const skip = [actorId, enquiry.assignedTo].filter(Boolean).map(String);
+  const people = await User.find({
+    organizationId: enquiry.organizationId, isActive: true,
+    $or: [{ role: "manager" }, { extraRoles: "manager" }, { access: "crmAllLeads" }],
+  }).select("_id").limit(200).lean();
+  const ids = people.map((p) => p._id).filter((id) => !skip.includes(String(id)));
+  if (ids.length) await notifyMultiple(ids, enquiry.organizationId, "enquiry", "New enquiry", `${enquiry.name}${enquiry.assignedTo ? "" : " · unassigned, claim or assign it"}`, enquiry._id);
+}
+
+module.exports = { notifyNewLead, hashToken, safeEqual, encrypt, decrypt, phoneKey, findDuplicate, contactFrom, receiveLead, recordFailedDelivery, fetchMetaLead };

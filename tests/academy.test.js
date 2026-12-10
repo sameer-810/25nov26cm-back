@@ -408,7 +408,9 @@ describe("fees", () => {
   });
 
   test("the report nets reversals, and the CSV matches", async () => {
-    const report = await ok(get(`/api/fees/report?from=${today}&to=${today}`, manager.token));
+    // The collection report is the admin's alone; a manager's Fees switch is a per-student view.
+    assert.equal(await status(get(`/api/fees/report?from=${today}&to=${today}`, manager.token)), 403);
+    const report = await ok(get(`/api/fees/report?from=${today}&to=${today}`, w.adminA));
     const expected = 100000 + 9000 + 5000 + 2000;
     assert.equal(report.collectedMinor, expected);
     assert.equal(report.byMethod[0].method, "cash");

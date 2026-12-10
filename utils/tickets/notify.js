@@ -7,7 +7,7 @@ const { userAccess } = require("./access");
 const { getConfig } = require("./config");
 const { portalLink, threadHeaders } = require("./emails");
 
-async function deliverOne(ticket, user, channel, occurrence, title, message, email) {
+async function deliverOne(ticket, user, channel, occurrence, title, message, email, extra) {
   const delivery = await TicketDelivery.create({
     organizationId: ticket.organizationId,
     ticketId: ticket._id,
@@ -28,7 +28,7 @@ async function deliverOne(ticket, user, channel, occurrence, title, message, ema
         text: email?.text || `${message}${link ? `\n\nView the ticket: ${link}` : ""}`,
         headers: threadHeaders(ticket),
       });
-    } else if (!(await createNotification(user._id, ticket.organizationId, "ticket", title, message, ticket._id))) throw new Error("Not stored");
+    } else if (!(await createNotification(user._id, ticket.organizationId, "ticket", title, message, ticket._id, extra))) throw new Error("Not stored");
     delivery.status = "sent";
   } catch (err) {
     delivery.status = "failed";
@@ -43,6 +43,7 @@ async function deliverOne(ticket, user, channel, occurrence, title, message, ema
 //   priority, reply, closed); off means in-app only.
 // options.email: { subject, text } to use for the email instead of the title and message.
 // options.channels: limit to some channels, e.g. ["email"] for the requester's own new ticket.
+// options.alert: { category, meta } for the in-app notification, e.g. the ticket-assigned alert.
 async function deliver(ticket, occurrence, title, message, userIds, exceptUserId, options = {}) {
   const ids = [...new Set(userIds.filter(Boolean).map(String))].filter((id) => id !== String(exceptUserId || ""));
   if (!ids.length) return;
@@ -51,7 +52,7 @@ async function deliver(ticket, occurrence, title, message, userIds, exceptUserId
   if (emailOn && options.event) emailOn = (await getConfig(ticket.organizationId)).emailNotifications?.[options.event] !== false;
   const users = await User.find({ _id: { $in: ids }, organizationId: ticket.organizationId, isActive: true }).select("email").lean();
   for (const user of users) {
-    if (channels.includes("in_app")) await deliverOne(ticket, user, "in_app", occurrence, title, message);
+    if (channels.includes("in_app")) await deliverOne(ticket, user, "in_app", occurrence, title, message, undefined, options.alert);
     if (emailOn && user.email) await deliverOne(ticket, user, "email", occurrence, title, message, options.email);
   }
 }

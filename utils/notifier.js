@@ -1,15 +1,21 @@
 const Notification = require("../models/Notification");
+const { sendPush } = require("./push");
 
-async function createNotification(userId, organizationId, type, title, message, relatedId) {
+// extra: { category: "normal" | "reminder" | "ticket_assigned", meta } - which sound and popup the apps use.
+async function createNotification(userId, organizationId, type, title, message, relatedId, extra = {}) {
   try {
-    return await Notification.create({
+    const doc = await Notification.create({
       userId,
       organizationId: organizationId || undefined,
       type,
       title,
       message: message || "",
       relatedId: relatedId || undefined,
+      category: extra.category || "normal",
+      meta: extra.meta,
     });
+    sendPush([userId], doc);
+    return doc;
   } catch (e) {
     console.error("Notification error:", e.message);
     return null;
@@ -26,7 +32,9 @@ async function notifyMultiple(userIds, organizationId, type, title, message, rel
       message: message || "",
       relatedId: relatedId || undefined,
     }));
-    return await Notification.insertMany(docs);
+    const saved = await Notification.insertMany(docs);
+    if (saved[0]) sendPush(userIds, saved[0]);
+    return saved;
   } catch (e) {
     console.error("Notification error:", e.message);
     return [];

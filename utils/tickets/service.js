@@ -82,6 +82,11 @@ async function routeTicket(organizationId, category, departmentId) {
 }
 
 // The one way a ticket gets created; the assistant calls this too.
+const assignmentAlert = (ticket, actor, assignedBy) => ({
+  category: "ticket_assigned",
+  meta: { ticketKey: ticket.ticketKey, subject: String(ticket.subject || "").slice(0, 200), priority: ticket.priority, assignedBy: assignedBy || "", assignedAt: new Date().toISOString() },
+});
+
 async function createTicket(actor, organizationId, input, { privileged = false, source = "portal", attachments = [] } = {}) {
   const config = await getConfig(organizationId);
   const subject = requiredText(input.subject, "Subject", 200);
@@ -152,7 +157,10 @@ async function createTicket(actor, organizationId, input, { privileged = false, 
     await session.endSession();
   }
 
-  await deliver(ticket, `created:${created._id}`, `New ticket ${ticket.ticketKey}`, ticket.subject, await workers(ticket), actor._id, { event: "created" });
+  // Created straight onto someone: that person gets the assignment alert. Otherwise a plain notification.
+  await deliver(ticket, `created:${created._id}`, `New ticket ${ticket.ticketKey}`, ticket.subject, await workers(ticket), actor._id, {
+    event: "created", alert: ticket.agentId ? assignmentAlert(ticket, actor, `${actor.firstName || ""} ${actor.lastName || ""}`.trim()) : undefined,
+  });
   // The requester raised it themselves, so they get the confirmation by email only.
   await deliver(ticket, `received:${created._id}`, `Ticket ${ticket.ticketKey} received`, ticket.subject, [ticket.requesterId], null,
     { event: "created", channels: ["email"], email: createdEmail(ticket, status.label) });
@@ -295,7 +303,10 @@ async function assignTicket(ticket, actor, { groupId, agentId, reason }) {
     },
   });
   const transferred = from.agentId && ticket.agentId && String(from.agentId) !== String(ticket.agentId);
-  await deliver(ticket, `assigned:${event._id}`, `${ticket.ticketKey} ${transferred ? "transferred" : "assigned"} to you`, note || ticket.subject, await workers(ticket), actor?._id, { event: "assigned" });
+  // The high-priority alert goes to whoever now has the ticket, once per assignment (the event id).
+  await deliver(ticket, `assigned:${event._id}`, `${ticket.ticketKey} ${transferred ? "transferred" : "assigned"} to you`, note || ticket.subject, await workers(ticket), actor?._id, {
+    event: "assigned", alert: assignmentAlert(ticket, actor, await nameOf(actor?._id)),
+  });
   return ticket;
 }
 

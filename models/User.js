@@ -31,6 +31,15 @@ const userSchema = new mongoose.Schema(
     // More system roles held by the same account (e.g. a teacher who is also an admin). One identity,
     // one attendance history: the person picks which role they act in (utils/roleAccess.js activeRole).
     extraRoles: { type: [String], default: [] },
+    // Which leads this person sees in the CRM, set by an admin. Empty: what their role and permissions give
+    // (routes/enquiries.js crmScopeOf). "assigned": leads assigned to them. "own": leads they created.
+    crmScope: { type: String, enum: ["", "all", "assigned", "own"], default: "" },
+    // Expo push tokens of the person's phones (the mobile app), for alerts while the app is closed.
+    pushTokens: {
+      type: [{ _id: false, token: { type: String, maxlength: 200 }, platform: { type: String, maxlength: 20 }, updatedAt: Date }],
+      default: [],
+      select: false,
+    },
     // Profile details an admin can fill in any time; all optional.
     dateOfBirth: { type: String, default: "" },
     gender: { type: String, trim: true, default: "" },

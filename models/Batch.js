@@ -31,6 +31,7 @@ batchSchema.index({ organizationId: 1, courseId: 1 });
 batchSchema.index({ teacherId: 1, organizationId: 1 });
 batchSchema.index({ teacherId: 1, status: 1 });
 batchSchema.index({ students: 1 });
+batchSchema.index({ organizationId: 1, isActive: 1, teacherId: 1 });
 batchSchema.index({ courseId: 1, status: 1 });
 
 module.exports = tenantModel("Batch", batchSchema);

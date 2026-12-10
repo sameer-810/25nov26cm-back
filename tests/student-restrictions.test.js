@@ -30,7 +30,7 @@ describe("students see only what is theirs", () => {
   test("the same lists still answer the staff who use them", async () => {
     for (const [route, token] of [
       ["/api/departments", w.adminC], ["/api/projects", w.manager.token], ["/api/tasks", w.e1.token],
-      ["/api/attendance/org-stats", w.adminA], ["/api/document-templates", w.teacher1.token],
+      ["/api/attendance/org-stats", w.adminA], ["/api/document-templates", w.manager.token],
       ["/api/mcq/pdf-templates", w.teacher1.token], ["/api/mcq/settings", w.adminA],
     ]) {
       const res = await api.get(route, { token });

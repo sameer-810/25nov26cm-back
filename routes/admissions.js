@@ -12,6 +12,7 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, isValidEmail, normalizeEmail, httpError } = require("../utils/identity");
 const { assertInOrganization } = require("../utils/refs");
 const { teamMemberIds } = require("../utils/team");
+const { markAdmittedFromEnquiry } = require("../utils/referrals");
 const { createMember, assertEmailAvailable } = require("../utils/members");
 const { escapeRegex } = require("../utils/mcq/scope");
 const { requireAcademy, allowRoles, personName, optionalText, requiredText, pageOf } = require("../utils/academy/access");
@@ -24,7 +25,9 @@ const POPULATE = [
   { path: "studentId", select: "firstName lastName username" },
 ];
 
-router.use(authMiddleware, requireAcademy("admissions"), allowRoles("org_admin", "manager"));
+// Non-student staff with the Admissions permission (checked for /api/admissions in the auth middleware).
+// Approving, enrolling and removing stay with the admin.
+router.use(authMiddleware, requireAcademy("admissions"), allowRoles("org_admin", "manager", "teacher", "employee", "member"));
 
 const adminOnly = allowRoles("org_admin");
 
@@ -33,7 +36,8 @@ const adminOnly = allowRoles("org_admin");
 async function scope(user) {
   const base = { organizationId: user.organizationId, isActive: true };
   if (user.role === "org_admin") return base;
-  const people = [user._id, ...(await teamMemberIds(user))];
+  // Other staff: only their own applications and leads.
+  const people = user.role === "manager" ? [user._id, ...(await teamMemberIds(user))] : [user._id];
   const leads = await Enquiry.find({ organizationId: user.organizationId, $or: [{ assignedTo: { $in: people } }, { createdBy: user._id }] }).distinct("_id");
   return { ...base, $or: [{ createdBy: user._id }, { enquiryId: { $in: leads } }] };
 }
@@ -180,6 +184,8 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
   }
   // After the transaction: the history and any lectures already scheduled for the batch.
   if (enrolledIn) await recordBatchChange(enrolledIn, [result.student._id], [], req.user._id);
+  // A referred friend: the referral is now admitted and points at the new student.
+  if (result) await markAdmittedFromEnquiry({ organizationId, enquiryId: result.admission.enquiryId, studentId: result.student._id, actor: req.user, ip: req.ip });
 
   if (result) return res.status(201).json({ ...result, admission: await result.admission.populate(POPULATE) });
 

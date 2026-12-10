@@ -129,7 +129,7 @@ describe("Roles & Permissions page", () => {
     const of = (name) => roles.find((r) => r.roleName === name).permissions.map((p) => p.action);
     assert.ok(of("teacher").includes("Lectures"));
     assert.ok(!of("teacher").includes("Admissions"));
-    assert.ok(of("student").includes("Fees"));
+    assert.ok(of("student").includes("Fees (Limited View)"));
     assert.ok(of("org_admin").includes("All Batches"));
     assert.ok(roles.some((r) => r.roleName === "employee"), "an academy can add office staff as Employees");
     const custom = await ok(api.post("/api/roles", { token: w.adminA, body: { roleName: `Tutor ${w.tag}`, baseRole: "teacher" } }), 201);

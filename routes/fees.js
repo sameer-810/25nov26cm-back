@@ -2,6 +2,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const FeePlan = require("../models/FeePlan");
 const FeeInvoice = require("../models/FeeInvoice");
+const { createReminder } = require("../utils/reminders");
 const FeePayment = require("../models/FeePayment");
 const Course = require("../models/Course");
 const Batch = require("../models/Batch");
@@ -9,6 +10,7 @@ const User = require("../models/User");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
+const { can } = require("../utils/permissions");
 const { assertInOrganization, assertOrgUsers } = require("../utils/refs");
 const { isValidDateString } = require("../utils/dates");
 const { getOrgToday } = require("../utils/orgTime");
@@ -21,9 +23,14 @@ const { studentInvoices, studentInvoice, studentReceipt } = require("../utils/ac
 const router = express.Router();
 const MAX_EXPORT = 5000;
 
-router.use(authMiddleware, requireAcademy("fees"), allowRoles("org_admin", "manager", "student"));
+router.use(authMiddleware, requireAcademy("fees"), allowRoles("org_admin", "manager", "teacher", "employee", "member", "student"));
 
-const staffOnly = allowRoles("org_admin", "manager");
+// Staff with the Fees switch get a limited view: one student's fees at a time (the shared auth
+// middleware has already checked the switch). Organization totals, the collection report, exports
+// and every change to fees are the admin's alone, whatever else a person has been given.
+const staffOnly = allowRoles("org_admin", "manager", "teacher", "employee", "member");
+// Payments and receipts behind an invoice need their own switch.
+const seesHistory = (user) => user.role === "org_admin" || can(user, "feeHistory");
 const adminOnly = allowRoles("org_admin");
 
 function requiredDate(value, label) {
@@ -152,7 +159,17 @@ router.get("/invoices/:id", asyncHandler(async (req, res) => {
   const id = idParam(req, "Invoice");
   const invoice = role === "student" ? await studentInvoice(organizationId, _id, id) : await fees.invoiceDetail(organizationId, id);
   if (!invoice) throw httpError(404, "Invoice not found");
+  if (role !== "student" && !seesHistory(req.user)) Object.assign(invoice, { payments: [], paymentsHidden: true });
   res.json(invoice);
+}));
+
+// A timed payment reminder on an invoice, for the staff member setting it (students can't).
+router.post("/invoices/:id/reminders", staffOnly, asyncHandler(async (req, res) => {
+  const id = idParam(req, "Invoice");
+  const invoice = await FeeInvoice.findOne({ _id: id, organizationId: req.user.organizationId, isActive: true }).select("studentName title invoiceKey").lean();
+  if (!invoice) throw httpError(404, "Invoice not found");
+  const note = String(req.body.note || "").slice(0, 500);
+  res.status(201).json(await createReminder(req.user, { kind: "fee", refId: invoice._id, subject: `${invoice.studentName} · ${invoice.invoiceKey} ${invoice.title}`, dueAt: req.body.dueAt, note }));
 }));
 
 router.post("/invoices", adminOnly, asyncHandler(async (req, res) => {
@@ -211,7 +228,9 @@ router.delete("/invoices/:id", adminOnly, asyncHandler(async (req, res) => {
 router.get("/students/:id", staffOnly, asyncHandler(async (req, res) => {
   const { organizationId } = req.user;
   const [studentId] = await assertOrgUsers(idParam(req, "Student"), organizationId, "studentId", { roles: ["student"], activeOnly: false });
-  res.json(await fees.studentAccount(organizationId, studentId));
+  const account = await fees.studentAccount(organizationId, studentId);
+  if (!seesHistory(req.user)) Object.assign(account, { payments: [], paymentsHidden: true });
+  res.json(account);
 }));
 
 // Payments
@@ -229,6 +248,7 @@ router.post("/payments/:id/reverse", adminOnly, asyncHandler(async (req, res) =>
 router.get("/payments/:id", asyncHandler(async (req, res) => {
   const { organizationId, role, _id } = req.user;
   const id = idParam(req, "Receipt");
+  if (role !== "student" && !seesHistory(req.user)) throw httpError(403, "Ask your admin for the Fee Payment History permission");
   const receipt = role === "student" ? await studentReceipt(organizationId, _id, id) : await fees.receiptDetail(organizationId, id);
   if (!receipt) throw httpError(404, "Receipt not found");
   res.json(receipt);
@@ -244,7 +264,7 @@ function paymentMatch(req) {
 }
 const signed = { $cond: [{ $eq: ["$kind", "payment"] }, "$amountMinor", { $multiply: ["$amountMinor", -1] }] };
 
-router.get("/report", staffOnly, asyncHandler(async (req, res) => {
+router.get("/report", adminOnly, asyncHandler(async (req, res) => {
   const match = paymentMatch(req);
   const today = await getOrgToday(req.user.organizationId);
   const balance = { $subtract: ["$amountMinor", "$paidMinor"] };
@@ -285,7 +305,7 @@ router.get("/report", staffOnly, asyncHandler(async (req, res) => {
   });
 }));
 
-router.get("/report/export", staffOnly, asyncHandler(async (req, res) => {
+router.get("/report/export", adminOnly, asyncHandler(async (req, res) => {
   const rows = await FeePayment.find(paymentMatch(req))
     .populate("invoiceId", "invoiceKey title studentName").populate("recordedBy", "firstName lastName")
     .sort({ date: 1, createdAt: 1 }).limit(MAX_EXPORT).lean();

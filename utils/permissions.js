@@ -35,6 +35,8 @@ const MODULE_LABEL = Object.fromEntries(MODULES.map((m) => [m.key, m.label]));
 
 const CHILDREN = [
   { key: "attendance", module: "workforce", label: "Attendance", hint: "Daily attendance pages and check-in", feature: "attendance", defaults: EVERYONE, grant: ["member"], paths: ["/api/attendance"] },
+  // Students' daily attendance for people who are not their teacher. Teachers mark their own students as part of their role.
+  { key: "studentAttendance", module: "workforce", label: "Student Attendance", hint: "See every student and mark or correct their daily attendance, across all batches", feature: "attendance", academyOnly: true, defaults: ["manager"], grant: ["employee", "member"], requires: "attendance" },
   { key: "leaves", module: "workforce", label: "Leave", hint: "Leave requests and balances", feature: "leaves", defaults: EVERYONE, grant: [], paths: ["/api/leaves"] },
   { key: "timeTracking", module: "workforce", label: "Own Time Tracking", hint: "Log their own working time", feature: "timeTracking", defaults: STAFF, grant: ["student", "member"], paths: ["/api/timetracking"] },
   { key: "teamTimeTracking", module: "workforce", label: "Employee Time Tracking", hint: "See everyone's time entries in the organization", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
@@ -50,13 +52,17 @@ const CHILDREN = [
   { key: "reimbursementsViewReports", module: "workforce", label: "Reimbursement Reports", hint: "Totals and Excel/PDF export of the requests they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
 
   { key: "crm", module: "sales", label: "CRM Leads", hint: "Work the leads assigned to them", feature: "crm", defaults: [], grant: [...STAFF, "member"] },
-  { key: "crmTransfer", module: "sales", label: "Transfer leads", hint: "Hand their own leads to a colleague", feature: "crm", defaults: [], grant: ["teacher", "employee"], requires: "crm" },
+  { key: "crmTransfer", module: "sales", label: "Transfer leads", hint: "Hand their own leads to a colleague", feature: "crm", defaults: [], grant: ["manager", "teacher", "employee", "member"], requires: "crm" },
+  // Lead visibility. Without it a person sees what their role sees (telecallers: their own leads). The
+  // admin can still narrow one person to assigned or own leads on Edit Member (user.crmScope).
+  { key: "crmAllLeads", module: "sales", label: "All Leads", hint: "See, create, assign and follow up every lead (e.g. an Arranger)", feature: "crm", defaults: [], grant: [...STAFF, "member"], requires: "crm" },
 
   { key: "mcq", module: "academy", label: "MCQ", hint: "Teachers: question bank and tests. Students: assigned tests", feature: "mcq", academyOnly: true, defaults: ["teacher", "student"], grant: ["manager", "employee", "member"], paths: ["/api/mcq"] },
   { key: "lectures", module: "academy", label: "Lectures", hint: "Lecture schedule, with the Batches and Syllabus pages (teachers and students: their own)", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/lectures"] },
   // Batches and Syllabus come with Lectures for the roles that have it; these open them to other roles.
   // Which batches and courses each person sees is decided in utils/academy/courseAccess.js.
   { key: "batches", module: "academy", label: "Batches", hint: "See every batch, read only", feature: "lectures", academyOnly: true, defaults: [], grant: ["employee", "member"] },
+  { key: "manageBatches", module: "academy", label: "Manage Batches", hint: "Create, edit and archive any batch: its course, teacher, students, schedule and status", feature: "lectures", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"] },
   { key: "syllabus", module: "academy", label: "Syllabus", hint: "See every course's syllabus, read only", feature: "lectures", academyOnly: true, defaults: [], grant: ["employee", "member"] },
   { key: "allBatches", module: "academy", label: "All Batches", hint: "See every batch and its syllabus, not only the ones they teach", feature: "lectures", academyOnly: true, defaults: [], grant: ["teacher"], requires: "lectures" },
   { key: "studentProgress", module: "academy", label: "Student Progress", hint: "Teachers: their students' progress and reports. Students: their own", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/progress"] },
@@ -66,8 +72,16 @@ const CHILDREN = [
   { key: "allStudents", module: "academy", label: "All Students", hint: "View all students across batches, courses and teachers", academyOnly: true, defaults: ["manager"], grant: ["teacher", "employee", "member"] },
   { key: "assignStudents", module: "academy", label: "Assign Students", hint: "Add the students they see to batches and give them a teacher", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"] },
   { key: "editStudents", module: "academy", label: "Edit Students", hint: "Change the details of the students they see (not their role, permissions or account)", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"] },
-  { key: "fees", module: "academy", label: "Fees", hint: "Fee plans, invoices and payments", feature: "fees", academyOnly: true, defaults: ["manager", "student"], grant: [], paths: ["/api/fees"] },
-  { key: "admissions", module: "academy", label: "Admissions", hint: "Applications and enrolment", feature: "admissions", academyOnly: true, defaults: ["manager"], grant: [], paths: ["/api/admissions"] },
+  // Fees for anyone but the admin is a limited view: one student's fees at a time. Organization totals,
+  // collection reports, exports, and every change to fees stay with the admin (routes/fees.js).
+  { key: "fees", module: "academy", label: "Fees (Limited View)", hint: "Each student's total fees, amount paid, pending amount and status. Students: their own. Totals, reports and exports stay with the Admin", feature: "fees", academyOnly: true, defaults: ["manager", "student"], grant: ["teacher", "employee", "member"], paths: ["/api/fees"] },
+  { key: "feeHistory", module: "academy", label: "Fee Payment History", hint: "The payments and receipts behind each student's fees", feature: "fees", academyOnly: true, defaults: ["manager"], grant: ["teacher", "employee", "member"], requires: "fees" },
+  { key: "admissions", module: "academy", label: "Admissions", hint: "Applications from their leads: create, edit and follow up. Approving and enrolling stay with the Admin", feature: "admissions", academyOnly: true, defaults: ["manager"], grant: ["teacher", "employee", "member"], paths: ["/api/admissions"] },
+  // Student referrals (routes/referrals.js). Students always have Refer a Friend; these are for staff.
+  { key: "referrals", module: "academy", label: "Referrals", hint: "Work the student referrals assigned to them: notes and status", feature: "admissions", academyOnly: true, defaults: ["manager"], grant: ["teacher", "employee", "member"] },
+  { key: "referralsAll", module: "academy", label: "All Referrals", hint: "See every referral and assign it to staff", feature: "admissions", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"], requires: "referrals" },
+  { key: "referralRewards", module: "academy", label: "Referral Rewards", hint: "Record rewards for successful referrals (kept apart from fee payments)", feature: "admissions", academyOnly: true, defaults: [], grant: ["manager", "employee", "member"], requires: "referrals" },
+  { key: "rewardApprove", module: "academy", label: "Approve Rewards", hint: "Approve or reject referral rewards", feature: "admissions", academyOnly: true, defaults: [], grant: ["manager", "employee", "member"], requires: "referralRewards" },
 
   { key: "chat", module: "communication", label: "Chat", hint: "Messages with colleagues", feature: "chat", defaults: EVERYONE, grant: ["member"], paths: ["/api/chat"] },
   // Raising and following one's own tickets is always on (ALWAYS below). Staff work the tickets they are

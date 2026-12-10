@@ -28,7 +28,7 @@ const ALLOWED_EXT = [".html", ".docx", ".pdf"];
 const MAX_HTML_LENGTH = 500 * 1024;
 
 // Only the roles that generate documents read templates (documents.js /generate).
-router.use(...roleMiddleware("org_admin", "manager", "teacher"));
+router.use(...roleMiddleware("org_admin", "manager"));
 
 const uploadDir = path.join(process.cwd(), "uploads", "templates");
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });

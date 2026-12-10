@@ -21,7 +21,7 @@ const MEMBER_ALWAYS = ["/api/auth", "/api/notifications", "/api/assistant", "/ap
 // Attendance also opens what its check-in card reads: today's status, and the organization's
 // location rule (changing organization settings stays admin-only in the route).
 const MEMBER_AREAS = {
-  "/api/users": ["members", "editStudents"], "/api/students": ["allStudents", "assignStudents"], "/api/members": "allStudents", "/api/enquiries": "crm", "/api/performance": "performanceReports", "/api/batches": "batches", "/api/courses": "syllabus",
+  "/api/users": ["members", "editStudents"], "/api/students": ["allStudents", "assignStudents"], "/api/members": "allStudents", "/api/enquiries": "crm", "/api/performance": "performanceReports", "/api/batches": ["batches", "manageBatches"], "/api/courses": ["syllabus", "manageBatches"], "/api/referrals": "referrals",
   "/api/dashboard/personal": "attendance", "/api/organizations/my": "attendance",
 };
 
