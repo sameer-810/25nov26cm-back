@@ -17,6 +17,7 @@ const {
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
 const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
+const { escapeRegex } = require("../utils/mcq/scope");
 const { canEditStudents, assertVisibleStudents } = require("../utils/academy/studentAccess");
 const { importMembers } = require("../utils/memberImport");
 const { importStudents } = require("../utils/studentImport");
@@ -64,6 +65,51 @@ router.get("/", asyncHandler(async (req, res) => {
     .sort({ createdAt: -1 });
 
   return res.json(users);
+}));
+
+// Login details for the admin: who can sign in, and with what. Never a password or its hash; the
+// admin issues a new temporary password with POST /:id/reset-password. Placeholder addresses given
+// to students without email (…@students.invalid) are not login identifiers and are left out.
+const PLACEHOLDER_EMAIL = /@students\.invalid$/i;
+router.get("/login-details", ...roleMiddleware("superadmin", "org_admin"), asyncHandler(async (req, res) => {
+  const organizationId = req.user.role === "superadmin" && isObjectId(String(req.query.organizationId || "")) ? req.query.organizationId : req.user.organizationId;
+  if (!organizationId) return res.status(400).json({ message: "Choose an organization" });
+  const filter = { organizationId, role: { $ne: "superadmin" } };
+  if (req.query.status === "active") filter.isActive = true;
+  if (req.query.status === "inactive") filter.isActive = false;
+  if (req.query.role) filter.role = String(req.query.role);
+  const words = String(req.query.q || "").trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 5);
+  if (words.length) {
+    filter.$and = words.map((word) => {
+      const pattern = new RegExp(escapeRegex(word), "i");
+      return { $or: [{ firstName: pattern }, { lastName: pattern }, { username: pattern }, { email: pattern }, { userId: pattern }] };
+    });
+  }
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const [people, total, active, inactive] = await Promise.all([
+    User.find(filter).select("firstName lastName username email userId role extraRoles roleIds isActive mustChangePassword createdAt")
+      .populate("roleIds", "roleName").sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    User.countDocuments(filter),
+    User.countDocuments({ organizationId, role: { $ne: "superadmin" }, isActive: true }),
+    User.countDocuments({ organizationId, role: { $ne: "superadmin" }, isActive: false }),
+  ]);
+  res.json({
+    users: people.map((p) => ({
+      _id: p._id,
+      name: `${p.firstName || ""} ${p.lastName || ""}`.replace(/ -$/, "").trim(),
+      username: p.username,
+      studentId: p.userId || "",
+      roles: [p.role, ...(p.extraRoles || []).filter((r) => r !== p.role)],
+      customRoles: (p.roleIds || []).map((r) => r?.roleName).filter(Boolean),
+      isActive: p.isActive !== false,
+      // What they type on the sign-in page: their username, or their real email address.
+      loginIds: [p.username, ...(p.email && !PLACEHOLDER_EMAIL.test(p.email) ? [p.email] : [])],
+      mustChangePassword: !!p.mustChangePassword,
+      createdAt: p.createdAt,
+    })),
+    total, page, pages: Math.ceil(total / limit), counts: { active, inactive },
+  });
 }));
 
 // Full records go only to people who legitimately manage the user. Everyone
@@ -414,6 +460,8 @@ router.post("/:id/reset-password", ...roleMiddleware("superadmin", "org_admin", 
   target.mustChangePassword = true;
   target.tokenVersion = (target.tokenVersion || 0) + 1;
   await target.save();
+  // Who reset whose password, never the password itself.
+  await logActivity(req.user._id, target.organizationId, "password_reset", `Temporary password issued for ${target.username}`, req.ip);
 
   return res.json({ tempPassword });
 }));

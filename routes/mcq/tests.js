@@ -6,6 +6,8 @@ const McqTestAssignment = require("../../models/McqTestAssignment");
 const McqTestShare = require("../../models/McqTestShare");
 const McqAttempt = require("../../models/McqAttempt");
 const User = require("../../models/User");
+const Batch = require("../../models/Batch");
+const { teacherStudentIds } = require("../../utils/academy/progress");
 const { asyncHandler } = require("../../middleware/errorHandler");
 const { logActivity } = require("../../utils/activityLogger");
 const { createNotification } = require("../../utils/notifier");
@@ -14,7 +16,7 @@ const { effectiveStatus } = require("../../utils/mcq/testRules");
 const {
   httpError, isAdmin, requireStaff, parsePaging, sameId, isObjectId, fullName,
   findOrgTest, assertTestAccess, TAKER_ROLES, MINIMUM_QUESTIONS_TO_ACTIVATE,
-  testRole, assertTestEdit, mayUseMcq,
+  testRole, assertTestEdit, mayUseMcq, escapeRegex,
 } = require("../../utils/mcq/scope");
 const { assertVersion, recordRevision, revisionsOf, changedFields } = require("../../utils/mcq/revisions");
 const { cleanRecipients, cleanPermission, recipientChoices, afterShare, nameOf } = require("../../utils/sharing");
@@ -278,11 +280,53 @@ router.delete("/:id/questions/:questionId", asyncHandler(async (req, res) => {
   res.json({ success: true });
 }));
 
+// The students a person may assign tests to: everyone in the organization, or for a teacher the
+// students of their batches and the ones assigned to them (the same people they teach elsewhere).
+async function takerFilter(req) {
+  const filter = { organizationId: req.user.organizationId, role: { $in: TAKER_ROLES }, isActive: true };
+  if (req.user.role === "teacher") filter._id = { $in: await teacherStudentIds(req.user) };
+  return filter;
+}
+
 async function orgTakers(req, ids) {
-  const filter = { _id: { $in: ids }, organizationId: req.user.organizationId, role: { $in: TAKER_ROLES }, isActive: true };
-  if (req.user.role === "teacher") filter.assignedTeacher = req.user._id;
+  const filter = await takerFilter(req);
+  filter.$and = [{ _id: { $in: ids } }];
   return User.find(filter).select("_id");
 }
+
+// Student search for the assign dialog: name (full, first, last, partial), username or student ID,
+// case-insensitive, one page at a time. Each word must match, so "abu ansari" finds "Abu huzaifa ansari".
+router.get("/:id/students", asyncHandler(async (req, res) => {
+  const test = await loadEditableTest(req);
+  const filter = await takerFilter(req);
+  const words = String(req.query.q || "").trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 5);
+  if (words.length) {
+    filter.$and = words.map((word) => {
+      const pattern = new RegExp(escapeRegex(word), "i");
+      return { $or: [{ firstName: pattern }, { lastName: pattern }, { username: pattern }, { userId: pattern }] };
+    });
+  }
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const [people, total] = await Promise.all([
+    User.find(filter).select("firstName lastName username userId").sort({ firstName: 1, lastName: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
+    User.countDocuments(filter),
+  ]);
+  const ids = people.map((p) => p._id);
+  const [batches, assigned] = await Promise.all([
+    Batch.find({ organizationId: req.user.organizationId, isActive: true, students: { $in: ids } }).select("batchName students").lean(),
+    McqTestAssignment.find({ testId: test._id, studentId: { $in: ids } }).distinct("studentId"),
+  ]);
+  const taken = new Set(assigned.map(String));
+  res.json({
+    students: people.map((p) => ({
+      _id: p._id, name: fullName(p), username: p.username, studentId: p.userId || "",
+      batches: batches.filter((b) => b.students.some((id) => String(id) === String(p._id))).map((b) => b.batchName),
+      assigned: taken.has(String(p._id)),
+    })),
+    total, page, pages: Math.ceil(total / limit),
+  });
+}));
 
 router.post("/:id/assign", asyncHandler(async (req, res) => {
   const test = await loadEditableTest(req);
@@ -325,8 +369,7 @@ router.post("/:id/assign", asyncHandler(async (req, res) => {
 // A teacher changes assignments only for their own students, the same rule as assigning (orgTakers).
 async function ownStudentsFilter(req) {
   if (req.user.role !== "teacher") return {};
-  const mine = await User.find({ organizationId: req.user.organizationId, assignedTeacher: req.user._id }).distinct("_id");
-  return { studentId: { $in: mine } };
+  return { studentId: { $in: await teacherStudentIds(req.user) } };
 }
 
 router.patch("/:id/home-access", asyncHandler(async (req, res) => {
