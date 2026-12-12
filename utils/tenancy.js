@@ -32,14 +32,18 @@ const modelFor = (name) => (inTenant() ? als.getStore().connection.model(name) :
 function tenantModel(name, schema) {
   const base = mongoose.model(name, schema);
   tenantSchemas.set(name, schema);
+  // Constants a model file attaches (FeePayment.METHODS) live here, not on one connection's model,
+  // so they read the same in every database.
+  const constants = {};
   return new Proxy(base, {
     get(_target, prop) {
+      if (Object.hasOwn(constants, prop)) return constants[prop];
       const model = modelFor(name);
       const value = Reflect.get(model, prop, model);
       return typeof value === "function" ? value.bind(model) : value;
     },
-    set: (_target, prop, value) => Reflect.set(modelFor(name), prop, value),
-    has: (_target, prop) => prop in modelFor(name),
+    set: (_target, prop, value) => { constants[prop] = value; return true; },
+    has: (_target, prop) => Object.hasOwn(constants, prop) || prop in modelFor(name),
     construct: (_target, args) => Reflect.construct(modelFor(name), args),
   });
 }
