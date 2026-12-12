@@ -98,7 +98,7 @@ const READERS = {
     async read(user) {
       const month = await monthOf(user.organizationId);
       // ponytail: first 50 members only; page through if teams grow past that.
-      const members = await User.find(teamMemberFilter(user)).select("firstName lastName").sort({ firstName: 1 }).limit(50).lean();
+      const members = await User.find(await teamMemberFilter(user)).select("firstName lastName").sort({ firstName: 1 }).limit(50).lean();
       const ids = members.map((m) => m._id);
       const rows = await Attendance.aggregate([
         { $match: { organizationId: user.organizationId, userId: { $in: ids }, date: { $regex: `^${month}` } } },

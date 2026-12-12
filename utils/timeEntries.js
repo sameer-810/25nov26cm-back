@@ -77,7 +77,7 @@ function canApprove(user) {
 
 async function approvableUserIds(user) {
   if (!canApprove(user)) return [];
-  const ids = await User.find(teamMemberFilter(user, { includeInactive: true })).distinct("_id");
+  const ids = await User.find(await teamMemberFilter(user, { includeInactive: true })).distinct("_id");
   // Nobody in the organization is above its admin, so the admin reviews their own manual time.
   return user.role === "org_admin" ? [...ids, user._id] : ids.filter((id) => String(id) !== String(user._id));
 }

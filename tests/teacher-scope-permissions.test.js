@@ -107,6 +107,22 @@ describe("teacher-wise student visibility", () => {
     assert.equal((edited.user || edited).role, "student", "the student stays a student");
   });
 
+  test("attendance team: dashboard, reports and marking count batch students too, never another teacher's", async () => {
+    const dash = await ok(api.get("/api/dashboard/org?period=daily&role=student", { token: t.A.token }));
+    assert.equal(dash.totalMembers, 10, "7 assigned + 3 through the batch");
+    assert.equal((await ok(api.get("/api/dashboard/org?period=daily&role=student", { token: t.B.token }))).totalMembers, 5);
+    assert.equal((await ok(api.get("/api/dashboard/org?period=daily&role=student", { token: t.C.token }))).totalMembers, 0);
+
+    const batchKid = byName[`ts9${w.tag}`];
+    assert.equal((await api.get(`/api/reports/user/${batchKid}`, { token: t.A.token })).status, 200, "report of a batch student");
+    assert.equal((await api.get(`/api/reports/user/${byName[`ts12${w.tag}`]}`, { token: t.A.token })).status, 403, "not another teacher's student");
+    assert.equal((await api.get("/api/reports/team", { token: t.A.token })).status, 200);
+
+    const marked = await api.post("/api/attendance/mark-for-user", { token: t.A.token, body: { userId: batchKid, status: "present" } });
+    assert.ok([200, 201].includes(marked.status), JSON.stringify(marked.body));
+    assert.equal((await api.post("/api/attendance/mark-for-user", { token: t.A.token, body: { userId: byName[`ts13${w.tag}`], status: "present" } })).status, 403);
+  });
+
   test("assignment changes update visibility at once", async () => {
     const moved = byName[`ts0${w.tag}`];
     await ok(api.put(`/api/users/${moved}/assign-teacher`, { token: w.adminA, body: { teacherId: t.B.user._id } }));

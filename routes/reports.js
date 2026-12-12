@@ -11,6 +11,7 @@ const { isObjectId, httpError } = require("../utils/identity");
 const { getOrgToday } = require("../utils/orgTime");
 const { canManageRole } = require("../utils/roles");
 const { teamMemberFilter } = require("../utils/team");
+const { teacherStudentIds } = require("../utils/academy/progress");
 const { safeFilename } = require("../utils/uploads");
 const { periodRange, normalizePeriod, memberAttendanceStats, approvedLeaveDays } = require("../utils/attendanceStats");
 const { isValidDateString } = require("../utils/dates");
@@ -193,14 +194,14 @@ const dayName = (dateStr) =>
 // --- Access -----------------------------------------------------------------
 // Own report; or an org admin/superadmin for anyone in scope; or a manager or
 // teacher for the members they are responsible for.
-function assertCanReport(actor, target) {
+async function assertCanReport(actor, target) {
   if (String(actor._id) === String(target._id)) return;
   if (actor.role !== "superadmin" && String(actor.organizationId) !== String(target.organizationId)) {
     throw httpError(403, "Access denied");
   }
   if (actor.role === "superadmin" || actor.role === "org_admin") return;
   if (!canManageRole(actor.role, target.role)) throw httpError(403, "Access denied");
-  if (actor.role === "teacher" && String(target.assignedTeacher) !== String(actor._id)) throw httpError(403, "Access denied");
+  if (actor.role === "teacher" && !(await teacherStudentIds(actor)).some((id) => String(id) === String(target._id))) throw httpError(403, "Access denied");
   if (actor.role === "manager" && target.managerId && String(target.managerId) !== String(actor._id)) throw httpError(403, "Access denied");
 }
 
@@ -212,7 +213,7 @@ async function sendUserReport(req, res, targetUserId) {
 
   const targetUser = await User.findById(targetUserId).select("-password -tokenVersion");
   if (!targetUser) throw httpError(404, "User not found");
-  assertCanReport(req.user, targetUser);
+  await assertCanReport(req.user, targetUser);
 
   const [org, today] = await Promise.all([
     Organization.findById(targetUser.organizationId),
@@ -330,7 +331,7 @@ router.get("/team", ...roleMiddleware("superadmin", "org_admin", "manager", "tea
 
   const memberFilter = role === "superadmin"
     ? { organizationId, role: { $nin: ["superadmin", "org_admin"] } }
-    : teamMemberFilter({ _id: req.user._id, role, organizationId }, { includeInactive: true });
+    : await teamMemberFilter({ _id: req.user._id, role, organizationId }, { includeInactive: true });
   const members = await User.find(memberFilter).select("firstName lastName role").sort({ role: 1, firstName: 1 }).limit(MAX_REPORT_ROWS);
   const memberIds = members.map((m) => m._id);
 

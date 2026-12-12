@@ -11,7 +11,7 @@ const MAX_MEMBERS = 300;
 
 // Whose numbers the viewer may see: an admin everyone on the staff, a manager their team,
 // anyone else given the Performance Reports permission the whole staff.
-function scopeFilter(viewer) {
+async function scopeFilter(viewer) {
   if (viewer.role === "manager") return teamMemberFilter(viewer, { includeInactive: true });
   return { organizationId: viewer.organizationId, role: { $in: STAFF_ROLES } };
 }
@@ -21,7 +21,7 @@ function scopeFilter(viewer) {
 // ponytail: about eight queries per person, capped at 300 people; aggregate per section if
 // organizations outgrow that.
 async function performanceRows(viewer, { from = "", to = "", role = "" } = {}) {
-  const filter = { ...scopeFilter(viewer), _id: { $ne: viewer._id } };
+  const filter = { ...(await scopeFilter(viewer)), _id: { $ne: viewer._id } };
   // Narrowing by role never widens the scope: a role outside it matches nobody.
   if (role && STAFF_ROLES.includes(role)) {
     const allowed = filter.role?.$in || [filter.role];

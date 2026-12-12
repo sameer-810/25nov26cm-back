@@ -42,7 +42,7 @@ const targetsOf = (user) => [...(ALLOWED_TARGETS[user.role] || []), ...(marksAll
 // The people whose attendance this person handles, as a filter; `roleFilter` narrows it to one role.
 async function attendanceMembers(user, roleFilter) {
   if (user.role === "org_admin") {
-    return { ...teamMemberFilter(user), role: roleFilter || { $in: ALLOWED_TARGETS.org_admin } };
+    return { ...(await teamMemberFilter(user)), role: roleFilter || { $in: ALLOWED_TARGETS.org_admin } };
   }
   const base = { organizationId: user.organizationId, isActive: true };
   const groups = [];

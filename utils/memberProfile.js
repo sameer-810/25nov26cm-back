@@ -75,7 +75,7 @@ async function loadMember(viewer, memberId) {
     .populate("departmentId", "departmentName").populate("managerId", "firstName lastName").lean();
   if (!member) throw httpError(404, "Member not found");
   if (String(member._id) === String(viewer._id) || viewer.role === "org_admin") return member;
-  if (viewer.role === "manager" && await User.exists({ _id: member._id, ...teamMemberFilter(viewer, { includeInactive: true }) })) return member;
+  if (viewer.role === "manager" && await User.exists({ _id: member._id, ...(await teamMemberFilter(viewer, { includeInactive: true })) })) return member;
   // "All Students" opens every student's profile to staff (utils/academy/studentAccess.js).
   if (member.role === "student" && viewer.role !== "student" && can(viewer, "allStudents")) return member;
   if (viewer.role === "teacher" && member.role === "student") {

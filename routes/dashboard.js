@@ -64,7 +64,7 @@ router.get("/org", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHa
   const { start, end } = periodRange(period, today);
 
   // Teachers and managers see only the members they are responsible for.
-  const allMembers = await User.find(teamMemberFilter(req.user)).select(MEMBER_FIELDS);
+  const allMembers = await User.find(await teamMemberFilter(req.user)).select(MEMBER_FIELDS);
   // ?role=student narrows every figure to that role; the role breakdown always covers everyone.
   const members = req.query.role ? allMembers.filter((m) => m.role === String(req.query.role)) : allMembers;
   let memberIds = members.map((m) => m._id);
@@ -161,7 +161,7 @@ router.get("/org/drilldown", ...roleMiddleware("org_admin", "manager", "teacher"
     return res.status(400).json({ message: "Date range cannot exceed one year" });
   }
 
-  const members = (await User.find(teamMemberFilter(req.user)).select(MEMBER_FIELDS))
+  const members = (await User.find(await teamMemberFilter(req.user)).select(MEMBER_FIELDS))
     .filter((m) => !req.query.role || m.role === String(req.query.role));
   const memberIds = members.map((m) => m._id);
   const base = { type, startDate, endDate };
