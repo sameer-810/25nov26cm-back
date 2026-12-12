@@ -20,6 +20,7 @@ const { progressWorkbook } = require("../utils/academy/progressExport");
 const { mcqProgress } = require("../utils/mcq/progress");
 const { assertCanEditCourse, batchScope } = require("../utils/academy/courseAccess");
 const { coveredIds } = require("../utils/academy/progress");
+const { lectureAttendanceHistory, ROW_STATUSES } = require("../utils/academy/lectureAttendanceHistory");
 const { currentConnection } = require("../utils/tenancy");
 
 // Lecture-wise student progress. The Student Progress permission is checked in authMiddleware;
@@ -288,6 +289,24 @@ router.get("/students", staffOnly, asyncHandler(async (req, res) => {
 router.get("/students/:id", staffOnly, asyncHandler(async (req, res) => {
   const student = await loadStudent(req.user, req.params.id);
   res.json(await fullProgress(req.user.organizationId, student, range(req.query)));
+}));
+
+// Lecture-wise attendance reconciled with daily attendance. Query: from, to, batchId, courseId,
+// status (attended | absent | rejected | pending | review), page, limit.
+function historyFilters(query) {
+  const id = (v) => (isObjectId(String(v ?? "")) ? String(v) : undefined);
+  const status = String(query.status ?? "");
+  if (status && !ROW_STATUSES.includes(status)) throw httpError(400, `status must be one of: ${ROW_STATUSES.join(", ")}`);
+  return { ...range(query), batchId: id(query.batchId), courseId: id(query.courseId), status: status || undefined, page: query.page, limit: query.limit };
+}
+
+router.get("/me/lecture-attendance", allowRoles("student"), asyncHandler(async (req, res) => {
+  res.json(await lectureAttendanceHistory(req.user.organizationId, req.user._id, historyFilters(req.query)));
+}));
+
+router.get("/students/:id/lecture-attendance", staffOnly, asyncHandler(async (req, res) => {
+  const student = await loadStudent(req.user, req.params.id);
+  res.json(await lectureAttendanceHistory(req.user.organizationId, student._id, historyFilters(req.query)));
 }));
 
 // ---- Recovery: topics students missed, taught to them later ----
