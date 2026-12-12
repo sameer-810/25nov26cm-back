@@ -229,7 +229,14 @@ router.post("/checkout", asyncHandler(async (req, res) => {
 
 router.get("/my", asyncHandler(async (req, res) => {
   const filter = { userId: req.user._id };
-  const { month, year } = req.query;
+  const { month, year, from, to } = req.query;
+  // Optional from/to (YYYY-MM-DD), for the dashboard's history; month/year still work as before.
+  if (from || to) {
+    if ((from && !isValidDateString(from)) || (to && !isValidDateString(to)) || (from && to && to < from)) {
+      return res.status(400).json({ message: "from and to must be YYYY-MM-DD dates, to on or after from" });
+    }
+    filter.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
+  }
   if (month && year) {
     const m = Number(month);
     const y = Number(year);
@@ -241,6 +248,19 @@ router.get("/my", asyncHandler(async (req, res) => {
   }
   const records = await Attendance.find(filter).populate("policyId", "name startTime endTime").sort({ date: -1 }).limit(500);
   return res.json(records);
+}));
+
+// Corrections and staff changes to the signed-in person's own attendance: read-only, their own only.
+router.get("/my/corrections", asyncHandler(async (req, res) => {
+  const { from, to } = req.query;
+  if ((from && !isValidDateString(from)) || (to && !isValidDateString(to))) return res.status(400).json({ message: "from and to must be YYYY-MM-DD" });
+  const date = from || to ? { date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {};
+  const rows = await AttendanceHistory.find({ userId: req.user._id, ...date })
+    .populate("editedBy", "firstName lastName role").sort({ editedAt: -1 }).limit(200).lean();
+  return res.json(rows.map((h) => ({
+    _id: h._id, date: h.date, previousStatus: h.previousStatus || null, newStatus: h.newStatus, reason: h.reason, editedAt: h.editedAt,
+    by: h.editedBy ? `${h.editedBy.firstName} ${h.editedBy.lastName}`.trim() : "System", byRole: h.editedBy?.role || "",
+  })));
 }));
 
 router.get("/today", asyncHandler(async (req, res) => {

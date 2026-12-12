@@ -67,6 +67,57 @@ describe("academy section of the admin dashboard", () => {
   });
 });
 
+describe("teaching section of the staff dashboard", () => {
+  const shift = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  let past;
+  let upcoming;
+
+  before(async () => {
+    past = await ok(api.post("/api/lectures", { token: w.teacher1.token, body: {
+      batchId: batch._id, title: "CSS", date: shift(-2), startTime: "09:00", endTime: "10:00",
+    } }), 201);
+    const roster = await ok(api.get(`/api/lectures/${past._id}/attendance`, { token: w.teacher1.token }));
+    await ok(api.post(`/api/lectures/${past._id}/attendance`, { token: w.teacher1.token, body: { records: [
+      { studentId: roster.students[0].student._id, status: "present" },
+    ] } }));
+    upcoming = await ok(api.post("/api/lectures", { token: w.teacher1.token, body: {
+      batchId: batch._id, title: "JS", date: shift(2), startTime: "11:00", endTime: "12:00",
+    } }), 201);
+  });
+
+  test("a teacher sees today's and coming lectures, lectures still waiting for attendance, and only their own batches", async () => {
+    const t = await ok(api.get("/api/dashboard/teaching", { token: w.teacher1.token }));
+    assert.ok(t.lecturesToday.some((l) => l.title === "HTML" && l.batch === batch.batchName), "today's lecture");
+    assert.ok(t.upcoming.some((l) => l._id === upcoming._id), "the coming lecture");
+    const waiting = t.awaitingAttendance.find((l) => l._id === past._id);
+    assert.ok(waiting, "the half-marked lecture waits");
+    assert.equal(waiting.marked, 1);
+    assert.equal(waiting.expected, 4);
+    assert.ok(!t.awaitingAttendance.some((l) => l.title === "HTML"), "today's fully marked lecture is not listed");
+    assert.equal(t.awaitingAttendanceCount, t.awaitingAttendance.length);
+    assert.deepEqual(t.overview.batches.map((b) => b._id), [batch._id], "only the teacher's own batch");
+    assert.equal(t.overview.batches[0].progress, 50, "4 of 8: the CSS lecture completed a topic for one more student");
+    assert.ok(t.overview.pendingRecovery >= 1, "the absent student's make-up, in this teacher's batch");
+  });
+
+  test("another teacher sees none of it; admins get the lectures without the teacher overview", async () => {
+    const other = await ok(api.get("/api/dashboard/teaching", { token: w.teacher2.token }));
+    assert.equal(other.lecturesToday.length + other.upcoming.length + other.awaitingAttendance.length, 0);
+    assert.deepEqual(other.overview.batches, []);
+    assert.equal(other.overview.pendingRecovery, 0);
+    const admin = await ok(api.get("/api/dashboard/teaching", { token: w.adminA }));
+    assert.equal(admin.overview, null);
+    assert.ok(admin.awaitingAttendance.some((l) => l._id === past._id));
+  });
+
+  test("students, employees and companies are refused", async () => {
+    assert.equal((await api.get("/api/dashboard/teaching", { token: w.s1.token })).status, 403);
+    assert.equal((await api.get("/api/dashboard/teaching", { token: w.e1.token })).status, 403);
+    assert.notEqual((await api.get("/api/dashboard/teaching", { token: w.adminC })).status, 200);
+    assert.equal((await api.get("/api/dashboard/teaching")).status, 401);
+  });
+});
+
 describe("courses from the Syllabus page", () => {
   test("a teacher creates and edits a course and sees it on the Syllabus; only an admin archives it", async () => {
     const made = await ok(api.post("/api/courses", { token: w.teacher1.token, body: { title: `Python ${w.tag}`, duration: "3 months", description: "Basics" } }), 201);

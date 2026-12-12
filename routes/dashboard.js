@@ -4,16 +4,19 @@ const User = require("../models/User");
 const Attendance = require("../models/Attendance");
 const Leave = require("../models/Leave");
 const LeavePolicy = require("../models/LeavePolicy");
+const AttendancePolicy = require("../models/AttendancePolicy");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { isValidDateString, addDays } = require("../utils/dates");
 const { getOrgToday } = require("../utils/orgTime");
+const { nowInPolicyZone } = require("../utils/attendanceActions");
 const { teamMemberFilter } = require("../utils/team");
 const { periodRange, normalizePeriod, memberAttendanceStats } = require("../utils/attendanceStats");
 const { balanceFor, yearLeavesFilter } = require("../utils/leaveBalance");
 const { requireAcademy } = require("../utils/academy/access");
 const { academyOverview } = require("../utils/academy/overview");
+const { teachingSummary } = require("../utils/academy/teaching");
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -32,6 +35,10 @@ function requireOrg(req) {
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// Minutes worked across a day's sessions; an open session counts up to `now` (overnight ones too,
+// since sessions hold real instants).
+const workedMinutes = (sessions, now) => Math.round(sessions.reduce((sum, s) => (s.checkIn ? sum + Math.max(0, (s.checkOut || now) - s.checkIn) : sum), 0) / 60000);
 
 function dayLabel(dateStr) {
   const d = new Date(`${dateStr}T00:00:00Z`);
@@ -129,6 +136,18 @@ router.get("/academy", ...roleMiddleware("org_admin", "manager"), requireAcademy
   res.json(await academyOverview(orgId, await getOrgToday(orgId)));
 }));
 
+// Lectures for the staff dashboard (each person's own, as on the Lectures page). Teachers also get
+// the academy overview narrowed to their own batches; admins and managers read it from /academy.
+router.get("/teaching", ...roleMiddleware("org_admin", "manager", "teacher"), requireAcademy("lectures"), asyncHandler(async (req, res) => {
+  const orgId = requireOrg(req);
+  const today = await getOrgToday(orgId);
+  const [lectures, overview] = await Promise.all([
+    teachingSummary(req.user, today),
+    req.user.role === "teacher" ? academyOverview(orgId, today, { teacherId: req.user._id }) : null,
+  ]);
+  res.json({ ...lectures, overview });
+}));
+
 router.get("/org/drilldown", ...roleMiddleware("org_admin", "manager", "teacher"), asyncHandler(async (req, res) => {
   const orgId = requireOrg(req);
   const { type } = req.query;
@@ -207,9 +226,12 @@ router.get("/personal", asyncHandler(async (req, res) => {
   const year = today.slice(0, 4);
 
   const weekStart = addDays(today, -6);
+  // Today's attendance is dated the way check-in dates it: in the first active policy's time zone.
+  const firstPolicy = organizationId ? await AttendancePolicy.findOne({ organizationId, isActive: true }).sort({ createdAt: 1 }).lean() : null;
+  const attendanceToday = nowInPolicyZone(firstPolicy).dateStr;
   const [periodRecords, todayRecord, yearLeaves, policies, recent] = await Promise.all([
     Attendance.find({ userId, date: { $gte: start, $lte: end } }),
-    Attendance.findOne({ userId, date: today }),
+    Attendance.findOne({ userId, date: attendanceToday }).sort({ updatedAt: -1 }).populate("policyId", "name startTime endTime"),
     Leave.find({ userId, ...yearLeavesFilter(Number(year)) }).lean(),
     organizationId ? LeavePolicy.find({ organizationId, isActive: true }).lean() : [],
     Attendance.find({ userId, date: { $gte: weekStart, $lte: today } }),
@@ -230,12 +252,20 @@ router.get("/personal", asyncHandler(async (req, res) => {
 
   const sessions = todayRecord?.sessions || [];
   const lastSession = sessions.length > 0 ? sessions[sessions.length - 1] : null;
+  const hasActiveSession = !!(lastSession?.checkIn && !lastSession?.checkOut);
+  const policy = todayRecord?.policyId || null;
 
   return res.json({
     todayStatus: todayRecord?.status || "not_marked",
     todayCheckIn: todayRecord?.checkInTime || null,
     todayCheckOut: todayRecord?.checkOutTime || null,
-    hasActiveSession: !!(lastSession?.checkIn && !lastSession?.checkOut),
+    hasActiveSession,
+    todaySessions: sessions.map((s) => ({ checkIn: s.checkIn, checkOut: s.checkOut || null, checkInSource: s.checkInSource || null, checkOutSource: s.checkOutSource || null })),
+    todayWorkedMinutes: workedMinutes(sessions, new Date()),
+    todaySource: todayRecord?.source || null,
+    todayPolicy: policy ? { name: policy.name, startTime: policy.startTime, endTime: policy.endTime } : null,
+    // Left before the session's end time, by the last check-out of the day.
+    todayEarlyDeparture: !!(todayRecord && !hasActiveSession && todayRecord.checkOutTime && policy?.endTime && todayRecord.checkOutTime < policy.endTime),
     periodStats: {
       present: periodRecords.filter((r) => r.status === "present").length,
       absent: periodRecords.filter((r) => r.status === "absent").length,

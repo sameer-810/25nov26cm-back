@@ -11,7 +11,7 @@ const { cleanRecipients, recipientChoices, shareContent, revokeContent, listShar
 const { isValidDateString, time12 } = require("../utils/dates");
 const { notifyMultiple } = require("../utils/notifier");
 const { requireAcademy, allowRoles, optionalText, requiredText, oneOf, dateOrEmpty } = require("../utils/academy/access");
-const { studentLectures, studentLecture, dateRange, LECTURE_VIEW } = require("../utils/academy/studentRecords");
+const { studentLectures, studentLecture, dateRange, lectureScope: scope, LECTURE_VIEW } = require("../utils/academy/studentRecords");
 const LectureAttendance = require("../models/LectureAttendance");
 const { markAttendance, recordMakeup, lectureStudentIds, checkInsFor, coveredIds, resyncLectureTopics } = require("../utils/academy/progress");
 const { teaching, saveWithoutClash, settleTimerLecture } = require("../utils/academy/lectureRecords");
@@ -28,12 +28,6 @@ const staffOnly = allowRoles("org_admin", "manager", "teacher");
 
 // Staff queries start here. An admin reaches every lecture; a teacher the lectures they teach;
 // a manager the lectures they scheduled.
-const scope = (user) => ({
-  organizationId: user.organizationId,
-  isActive: true,
-  ...(user.role === "teacher" ? { teacherId: user._id } : {}),
-  ...(user.role === "manager" ? { createdBy: user._id } : {}),
-});
 
 async function loadLecture(req) {
   if (!isObjectId(req.params.id)) throw httpError(404, "Lecture not found");

@@ -13,8 +13,10 @@ const MAX_BATCHES = 200;
 const percent = (part, whole) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
 const personName = (p) => (p ? `${p.firstName || ""} ${p.lastName || ""}`.trim() : "");
 
-async function academyOverview(organizationId, today) {
-  const batches = await Batch.find({ organizationId, isActive: true, status: { $in: LISTED } })
+// teacherId narrows everything to that teacher's own batches and lectures (the teacher dashboard).
+async function academyOverview(organizationId, today, { teacherId } = {}) {
+  const mine = teacherId ? { teacherId } : {};
+  const batches = await Batch.find({ organizationId, isActive: true, status: { $in: LISTED }, ...mine })
     .populate("courseId", "title").populate("teacherId", "firstName lastName")
     .select("batchName courseId teacherId students status startDate endDate")
     .sort({ startDate: 1 }).limit(MAX_BATCHES).lean();
@@ -32,8 +34,8 @@ async function academyOverview(organizationId, today) {
       { $group: { _id: "$batchId", topics: { $addToSet: "$topicKey" }, completed: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } } } },
       { $project: { taught: { $size: "$topics" }, completed: 1 } },
     ]),
-    Lecture.countDocuments({ organizationId, isActive: true, status: { $ne: "cancelled" }, date: { $gte: week.start, $lte: week.end } }),
-    pendingRecoveryCount(organizationId),
+    Lecture.countDocuments({ organizationId, isActive: true, ...mine, status: { $ne: "cancelled" }, date: { $gte: week.start, $lte: week.end } }),
+    pendingRecoveryCount(organizationId, teacherId ? batchIds : undefined),
   ]);
   const syllabusSize = new Map(syllabus.map((s) => [String(s._id), s.n]));
   const byBatch = new Map(taught.map((t) => [String(t._id), t]));

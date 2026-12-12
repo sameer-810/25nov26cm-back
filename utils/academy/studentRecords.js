@@ -25,6 +25,13 @@ const LECTURE_VIEW = [
   { path: "topicId", select: "title subject" },
   { path: "coveredTopics.topicId", select: "title subject" },
 ];
+// The lectures a staff member may open: teachers their own, managers those they created, admins all.
+const lectureScope = (user) => ({
+  organizationId: user.organizationId,
+  isActive: true,
+  ...(user.role === "teacher" ? { teacherId: user._id } : {}),
+  ...(user.role === "manager" ? { createdBy: user._id } : {}),
+});
 const dateRange = ({ from, to }) => (from || to ? { date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {});
 
 async function studentBatchFilter(organizationId, studentId) {
@@ -46,4 +53,4 @@ async function studentLecture(organizationId, studentId, lectureId) {
 const teacherLectures = (organizationId, teacherId, range = {}) => Lecture.find({ organizationId, teacherId, isActive: true, ...dateRange(range) })
   .select("-createdBy").populate(LECTURE_VIEW).sort({ date: 1, startTime: 1 }).limit(500).lean();
 
-module.exports = { studentInvoices, studentInvoice, studentReceipt, studentLectures, studentLecture, teacherLectures, dateRange, LECTURE_VIEW };
+module.exports = { studentInvoices, studentInvoice, studentReceipt, studentLectures, studentLecture, teacherLectures, dateRange, lectureScope, LECTURE_VIEW };

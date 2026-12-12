@@ -305,8 +305,9 @@ async function pendingRecoveries(organizationId, studentIds, { batchId } = {}) {
 }
 
 // How many topics await a make-up, without loading them (dashboard counts).
-async function pendingRecoveryCount(organizationId) {
-  const found = await recoveryQuery(organizationId);
+// batchIds: only make-ups owed in those batches (a teacher's own).
+async function pendingRecoveryCount(organizationId, batchIds) {
+  const found = await recoveryQuery(organizationId, undefined, batchIds ? { $in: batchIds } : undefined);
   return found ? StudentTopic.countDocuments(found.filter) : 0;
 }
 
