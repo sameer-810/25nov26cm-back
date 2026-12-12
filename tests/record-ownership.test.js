@@ -50,12 +50,13 @@ describe("attendance", () => {
 });
 
 describe("leave requests", () => {
-  test("an admin edits and deletes anyone's request; the person and their manager can't", async () => {
+  test("an admin edits and deletes anyone's request; the person only edits their own pending one, their manager neither", async () => {
     const leave = await ok(api.post("/api/leaves", { token: w.e1.token, body: { leaveType: "casual", startDate: "2099-02-02", endDate: "2099-02-03", reason: "Family" } }), 201);
     const url = `/api/leaves/${leave._id}`;
     const edit = { leaveType: "sick", startDate: "2099-02-02", endDate: "2099-02-05", reason: "Fever" };
-    assert.equal(await status(api.put(url, { token: w.e1.token, body: edit })), 403);
-    assert.equal(await status(api.put(url, { token: w.manager.token, body: edit })), 403);
+    // Edit Own Pending Requests: the person may change their own request while it is pending.
+    assert.equal(await status(api.put(url, { token: w.e1.token, body: { ...edit, reason: "Fever (own edit)" } })), 200);
+    assert.equal(await status(api.put(url, { token: w.manager.token, body: edit })), 403, "deciding is not managing");
     assert.equal(await status(api.del(url, { token: w.e1.token })), 403, "no new delete powers for the person");
     assert.equal(await status(api.put(url, { token: w.adminA, body: edit })), 404);
 

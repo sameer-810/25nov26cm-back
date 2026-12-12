@@ -12,17 +12,41 @@ const { logActivity } = require("../utils/activityLogger");
 const { getOrgToday } = require("../utils/orgTime");
 const { policyFor, typeBalance, daysInYear, balanceFor, yearLeavesFilter } = require("../utils/leaveBalance");
 const { teamStatus } = require("../utils/teamStatus");
+const { can } = require("../utils/permissions");
+const { teacherStudentIds } = require("../utils/academy/progress");
 
 const router = express.Router();
 
 router.use(authMiddleware);
+
+// The Leave Requests permissions (utils/permissions.js). Org admins hold all of them.
+const L = {
+  viewOwn: "leavesViewOwn", create: "leavesCreate", editOwn: "leavesEditOwn", cancelOwn: "leavesCancelOwn",
+  viewAll: "leavesViewAll", approve: "leavesApprove", reject: "leavesReject", manage: "leavesManage",
+};
+const may = (user, name) => can(user, L[name]);
+const ASK = { viewOwn: "View Own Requests", create: "Submit Leave Requests", editOwn: "Edit Own Pending Requests", cancelOwn: "Cancel Own Requests", approve: "Approve Leave Requests", reject: "Reject Leave Requests", manage: "Manage Leave Requests" };
+const need = (user, name) => {
+  if (!may(user, name)) throw httpError(403, `Ask your admin for ${ASK[name]}`);
+};
+const reviews = (user) => ["viewAll", "approve", "reject", "manage"].some((name) => may(user, name));
+
+// Whose requests this person reviews, decides and manages: null for everyone (admins, View All),
+// otherwise their team: a manager's employees, a teacher's students (batches taught and assigned).
+async function reviewScope(user) {
+  if (user.role === "org_admin" || may(user, "viewAll")) return null;
+  if (user.role === "manager") return User.find({ organizationId: user.organizationId, role: "employee" }).distinct("_id");
+  if (user.role === "teacher") return teacherStudentIds(user);
+  return [];
+}
+const inScope = (scope, id) => scope === null || scope.some((s) => String(s) === String(id));
 
 const leaveDays = (leave) => (leave.isHalfDay ? 0.5 : daysInclusive(leave.startDate, leave.endDate));
 const overlaps = (a, b) => a.startDate <= b.endDate && b.startDate <= a.endDate;
 
 // Enforces the policy that applies to this person for the leave type, and rejects
 // requests that overlap an existing pending/approved leave of the same user.
-async function assertLeaveAllowed(user, request) {
+async function assertLeaveAllowed(user, request, excludeId) {
   const days = leaveDays(request);
   const policies = await LeavePolicy.find({ organizationId: user.organizationId, leaveType: request.leaveType, isActive: true }).lean();
   const startYear = Number(yearKey(request.startDate));
@@ -37,7 +61,7 @@ async function assertLeaveAllowed(user, request) {
     }
   }
 
-  const existing = await Leave.find({ userId: user._id, status: { $in: ["pending", "approved"] } })
+  const existing = await Leave.find({ userId: user._id, status: { $in: ["pending", "approved"] }, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
     .select("userId leaveType startDate endDate isHalfDay status").lean();
 
   const clash = existing.find((l) => overlaps(l, request));
@@ -80,6 +104,7 @@ function leaveFields(body) {
 }
 
 router.post("/", asyncHandler(async (req, res) => {
+  need(req.user, "create");
   const { leaveType, startDate, endDate, reason, isHalfDay, halfDayPeriod } = leaveFields(req.body);
   const request = { leaveType, startDate, endDate, isHalfDay };
   const days = await assertLeaveAllowed(req.user, request);
@@ -93,74 +118,41 @@ router.post("/", asyncHandler(async (req, res) => {
 }));
 
 router.get("/my", asyncHandler(async (req, res) => {
+  need(req.user, "viewOwn");
   const leaves = await Leave.find({ userId: req.user._id })
     .populate("reviewedBy", "firstName lastName")
     .sort({ createdAt: -1 });
   return res.json(leaves);
 }));
 
-// Org admins see every leave; managers see their employees' leaves plus their own.
-router.get("/org", asyncHandler(async (req, res) => {
-  const { role, organizationId, _id: userId } = req.user;
-  if (!["org_admin", "manager"].includes(role)) return res.status(403).json({ message: "Access denied" });
-
-  const filter = { organizationId };
-  if (role === "manager") {
-    const employees = await User.find({ organizationId, role: "employee" }).select("_id");
-    filter.userId = { $in: [...employees.map((e) => e._id), userId] };
-  }
+// The requests this person reviews (reviewScope), plus their own. /team is the older path teachers used.
+async function reviewList(req, res) {
+  if (!reviews(req.user)) throw httpError(403, "Ask your admin for View All, Approve or Reject Leave Requests");
+  const { organizationId, _id: userId } = req.user;
+  const scope = await reviewScope(req.user);
+  const filter = { organizationId, ...(scope ? { userId: { $in: [...scope, userId] } } : {}) };
   if (["pending", "approved", "rejected", "cancelled"].includes(req.query.status)) filter.status = req.query.status;
-
   const leaves = await Leave.find(filter)
     .populate("userId", "firstName lastName username role")
     .populate("reviewedBy", "firstName lastName")
     .sort({ createdAt: -1 })
     .limit(1000);
-  return res.json(leaves);
-}));
-
-// Teachers see leaves of the students assigned to them.
-router.get("/team", asyncHandler(async (req, res) => {
-  const { role, organizationId, _id: userId } = req.user;
-  if (role !== "teacher") return res.status(403).json({ message: "Access denied" });
-
-  const students = await User.find({ assignedTeacher: userId, organizationId, isActive: true }).select("_id");
-  const filter = { organizationId, userId: { $in: students.map((s) => s._id) } };
-  if (["pending", "approved", "rejected", "cancelled"].includes(req.query.status)) filter.status = req.query.status;
-
-  const leaves = await Leave.find(filter)
-    .populate("userId", "firstName lastName username role")
-    .populate("reviewedBy", "firstName lastName")
-    .sort({ createdAt: -1 })
-    .limit(1000);
-  return res.json(leaves);
-}));
-
-// Whether the decider is allowed to decide this applicant's leave.
-function canDecide(decider, applicant) {
-  if (!applicant || String(applicant._id) === String(decider._id)) return false;
-  if (decider.role === "org_admin") return true;
-  if (decider.role === "manager") return applicant.role === "employee";
-  if (decider.role === "teacher") {
-    return applicant.role === "student" && String(applicant.assignedTeacher) === String(decider._id);
-  }
-  return false;
+  res.json(leaves);
 }
+router.get("/org", asyncHandler(reviewList));
+router.get("/team", asyncHandler(reviewList));
 
 router.put("/:id/approve", asyncHandler(async (req, res) => {
-  const { role, organizationId, _id: userId } = req.user;
-  if (!["org_admin", "teacher", "manager"].includes(role)) return res.status(403).json({ message: "Access denied" });
-
+  const { organizationId, _id: userId } = req.user;
   const { status } = req.body;
   if (!["approved", "rejected"].includes(status)) return res.status(400).json({ message: "Invalid status" });
+  need(req.user, status === "approved" ? "approve" : "reject");
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Leave request not found" });
 
-  const existing = await Leave.findOne({ _id: req.params.id, organizationId }).populate("userId", "role assignedTeacher");
+  const existing = await Leave.findOne({ _id: req.params.id, organizationId });
   if (!existing) return res.status(404).json({ message: "Leave request not found" });
-  if (!canDecide(req.user, existing.userId)) {
-    const own = String(existing.userId?._id) === String(userId);
-    return res.status(403).json({ message: own ? "You cannot decide your own leave request" : "You are not allowed to decide this leave request" });
-  }
+  if (String(existing.userId) === String(userId)) return res.status(403).json({ message: "You cannot decide your own leave request" });
+  if (!inScope(await reviewScope(req.user), existing.userId)) return res.status(403).json({ message: "You are not allowed to decide this leave request" });
 
   // Atomic: only a still-pending request can be decided, exactly once.
   const note = status === "rejected" ? String(req.body.rejectionReason || "").slice(0, 500) : "";
@@ -179,11 +171,9 @@ async function viewableUser(req) {
   const { role, organizationId, _id: currentUserId } = req.user;
   if (!req.query.userId || String(req.query.userId) === String(currentUserId)) return currentUserId;
   if (!isObjectId(String(req.query.userId))) throw httpError(400, "Invalid userId");
-  const target = await User.findOne({ _id: req.query.userId, organizationId }).select("role assignedTeacher");
+  const target = await User.findOne({ _id: req.query.userId, organizationId }).select("_id");
   if (!target) throw httpError(403, "Access denied");
-  const allowed = role === "org_admin"
-    || (role === "manager" && target.role === "employee")
-    || (role === "teacher" && target.role === "student" && String(target.assignedTeacher) === String(currentUserId));
+  const allowed = role === "org_admin" || (reviews(req.user) && inScope(await reviewScope(req.user), target._id));
   if (!allowed) throw httpError(403, "You can only view stats for your own team");
   return target._id;
 }
@@ -249,12 +239,13 @@ router.get("/balance", asyncHandler(async (req, res) => {
 // Admins see everyone; managers the employees they look after, and themselves.
 router.get("/summary", asyncHandler(async (req, res) => {
   const { role, organizationId, _id: me } = req.user;
-  if (!["org_admin", "manager"].includes(role)) throw httpError(403, "Access denied");
+  if (!["org_admin", "manager"].includes(role) && !may(req.user, "viewAll")) throw httpError(403, "Access denied");
+  const scope = await reviewScope(req.user);
   const year = await yearOf(req);
   const today = await getOrgToday(organizationId);
   const people = await User.find({
     organizationId, isActive: true,
-    ...(role === "manager" ? { $or: [{ role: "employee" }, { _id: me }] } : { role: { $ne: "superadmin" } }),
+    ...(scope ? { _id: { $in: [...scope, me] } } : { role: { $ne: "superadmin" } }),
   }).select(`${PERSON} role`).sort({ firstName: 1 }).limit(2000).lean();
   const ids = people.map((p) => p._id);
   const [policies, leaves, current] = await Promise.all([
@@ -308,9 +299,12 @@ router.put("/:id/cancel", asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) throw httpError(404, "Leave request not found");
   const leave = await Leave.findOne({ _id: req.params.id, organizationId });
   const own = leave && String(leave.userId) === String(userId);
-  if (!leave || (!own && role !== "org_admin")) throw httpError(404, "Leave request not found");
+  // Someone else's leave: Manage Leave Requests, within their scope. Their own: Cancel Own Requests.
+  const manages = leave && !own && may(req.user, "manage") && inScope(await reviewScope(req.user), leave.userId);
+  if (!leave || (!own && !manages)) throw httpError(404, "Leave request not found");
+  if (own) need(req.user, "cancelOwn");
   if (!["pending", "approved"].includes(leave.status)) throw httpError(409, `This leave request is already ${leave.status}`);
-  if (role !== "org_admin" && leave.status === "approved" && leave.startDate <= await getOrgToday(organizationId)) {
+  if (!manages && role !== "org_admin" && leave.status === "approved" && leave.startDate <= await getOrgToday(organizationId)) {
     throw httpError(400, "Leave that has started can only be revoked by an admin");
   }
   const done = await Leave.findOneAndUpdate(
@@ -323,31 +317,43 @@ router.put("/:id/cancel", asyncHandler(async (req, res) => {
   res.json(done);
 }));
 
-// ---- Admin corrections ----
-// Only an org admin edits or deletes someone's leave request; everyone else raises and decides as before.
-const adminOnly = (req) => {
-  if (req.user.role !== "org_admin") throw httpError(403, "Only an admin can edit or delete leave requests");
+// ---- Corrections ----
+// Manage Leave Requests edits or deletes the requests in the person's scope; Edit Own Pending Requests
+// lets someone change their own request until it is decided.
+async function loadForChange(req, { allowOwn }) {
   if (!isObjectId(req.params.id)) throw httpError(404, "Leave request not found");
-};
-
-router.put("/:id", asyncHandler(async (req, res) => {
-  adminOnly(req);
   const leave = await Leave.findOne({ _id: req.params.id, organizationId: req.user.organizationId });
   if (!leave) throw httpError(404, "Leave request not found");
+  const own = String(leave.userId) === String(req.user._id);
+  if (own && allowOwn && !may(req.user, "manage")) {
+    need(req.user, "editOwn");
+    if (leave.status !== "pending") throw httpError(409, `Only a pending request can be changed; this one is ${leave.status}`);
+    return { leave, own };
+  }
+  need(req.user, "manage");
+  if (!inScope(await reviewScope(req.user), leave.userId)) throw httpError(404, "Leave request not found");
+  return { leave, own };
+}
+
+router.put("/:id", asyncHandler(async (req, res) => {
+  const { leave, own } = await loadForChange(req, { allowOwn: true });
   const fields = leaveFields(req.body);
-  const others = await Leave.find({ _id: { $ne: leave._id }, userId: leave.userId, status: { $in: ["pending", "approved"] } }).select("startDate endDate status");
-  const clash = others.find((l) => overlaps(l, fields));
-  if (clash) throw httpError(409, `This person already has a ${clash.status} leave from ${clash.startDate} to ${clash.endDate}`);
+  if (own && !may(req.user, "manage")) {
+    await assertLeaveAllowed(req.user, fields, leave._id);
+  } else {
+    const others = await Leave.find({ _id: { $ne: leave._id }, userId: leave.userId, status: { $in: ["pending", "approved"] } }).select("startDate endDate status");
+    const clash = others.find((l) => overlaps(l, fields));
+    if (clash) throw httpError(409, `This person already has a ${clash.status} leave from ${clash.startDate} to ${clash.endDate}`);
+  }
   Object.assign(leave, fields, { days: leaveDays(fields) });
   await leave.save();
-  await logActivity(req.user._id, req.user.organizationId, "leave_edited", `${leave._id}: ${fields.leaveType} ${fields.startDate} to ${fields.endDate}`, req.ip);
+  await logActivity(req.user._id, req.user.organizationId, "leave_edited", `${leave._id}: ${fields.leaveType} ${fields.startDate} to ${fields.endDate}${own ? " (own request)" : ""}`, req.ip);
   res.json(await leave.populate("userId", "firstName lastName"));
 }));
 
 router.delete("/:id", asyncHandler(async (req, res) => {
-  adminOnly(req);
-  const leave = await Leave.findOneAndDelete({ _id: req.params.id, organizationId: req.user.organizationId });
-  if (!leave) throw httpError(404, "Leave request not found");
+  const { leave } = await loadForChange(req, { allowOwn: false });
+  await Leave.deleteOne({ _id: leave._id });
   await logActivity(req.user._id, req.user.organizationId, "leave_deleted", `user ${leave.userId}: ${leave.leaveType} ${leave.startDate} to ${leave.endDate} (${leave.status})`, req.ip);
   res.json({ message: "Leave request deleted" });
 }));

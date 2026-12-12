@@ -36,13 +36,15 @@ test("one account holds several roles and acts in one at a time", async () => {
   const me = await ok(api.get("/api/auth/me", { token: t1.token }));
   assert.deepEqual(me.roles, ["teacher", "org_admin"]);
   assert.equal(me.activeRole, "teacher");
-  assert.equal((await api.get("/api/leaves/org", { token: t1.token })).status, 403, "as a teacher: no admin pages");
+  assert.equal((await api.get("/api/leaves/summary", { token: t1.token })).status, 403, "as a teacher: no admin pages");
+  const teacherList = await ok(api.get("/api/leaves/org", { token: t1.token }));
+  assert.ok(teacherList.every((l) => l.userId?.role === "student" || String(l.userId?._id) === String(t1.user._id)), "as a teacher: only their own team's leave");
 
   assert.equal((await api.post("/api/auth/active-role", { token: t1.token, body: { role: "manager" } })).status, 400);
   const asAdmin = await ok(api.post("/api/auth/active-role", { token: t1.token, body: { role: "org_admin" } }));
   assert.equal(asAdmin.user.activeRole, "org_admin");
   assert.equal(asAdmin.user._id, t1.user._id, "same account");
-  assert.equal((await api.get("/api/leaves/org", { token: asAdmin.token })).status, 200, "as admin: admin pages");
+  assert.equal((await api.get("/api/leaves/summary", { token: asAdmin.token })).status, 200, "as admin: admin pages");
   assert.equal((await ok(api.get("/api/auth/me", { token: asAdmin.token }))).permissions.members, true);
 
   // An admin who is also a teacher can be picked as a batch teacher.
@@ -53,7 +55,7 @@ test("one account holds several roles and acts in one at a time", async () => {
 
   // Taking the role away ends it at once, even for a token that names it.
   await ok(api.put(`/api/users/${t1.user._id}`, { token: w.adminA, body: { extraRoles: [] } }));
-  assert.equal((await api.get("/api/leaves/org", { token: asAdmin.token })).status, 403);
+  assert.equal((await api.get("/api/leaves/summary", { token: asAdmin.token })).status, 403);
   assert.equal((await ok(api.get("/api/auth/me", { token: asAdmin.token }))).activeRole, "teacher");
   const logs = await ok(api.get("/api/activity-logs?limit=200", { token: w.adminA }));
   const list = Array.isArray(logs) ? logs : logs.logs || logs.items || [];

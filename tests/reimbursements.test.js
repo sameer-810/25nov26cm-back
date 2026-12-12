@@ -260,7 +260,7 @@ describe("permission lists saved before the split", () => {
 
   test("switching off every part switches the page off too, so the upgrade never brings them back", () => {
     const employee = { role: "employee", access: ["workforce", "reimbursements"] };
-    const next = applyChoices(employee, "company", { "reimbursementsCreate": false, "reimbursementsViewOwn": false });
+    const next = applyChoices(employee, "company", { "reimbursementsCreate": false, "reimbursementsViewOwn": false, "reimbursementsEditOwn": false, "reimbursementsCancelOwn": false });
     assert.ok(!next.includes("reimbursements"));
     assert.equal(can({ ...employee, access: next }, "reimbursementsCreate"), false);
   });

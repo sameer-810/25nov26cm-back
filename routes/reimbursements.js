@@ -76,9 +76,10 @@ async function loadVisible(req) {
 
 const isApprover = (claim, user) => (claim.approvers || []).some((a) => String(a._id || a) === String(user._id))
   || String(claim.assignedTo?._id || claim.assignedTo || "") === String(user._id);
-// Admins may settle any open request except their own; everyone else only the ones they approve.
+// Admins and Manage Reimbursements settle any open request except their own; everyone else only the ones they approve.
+const settlesAny = (user) => user.role === "org_admin" || can(user, P.manage);
 const mayAct = (claim, user, key) => can(user, key) && notStudent(user) && OPEN.includes(claim.status)
-  && String(claim.userId?._id || claim.userId) !== String(user._id) && (user.role === "org_admin" || isApprover(claim, user));
+  && String(claim.userId?._id || claim.userId) !== String(user._id) && (settlesAny(user) || isApprover(claim, user));
 
 // ── Claim policies ─────────────────────────────────────────────────────────────
 
@@ -87,8 +88,8 @@ router.get("/policies", asyncHandler(async (req, res) => {
 }));
 
 router.post("/policies", asyncHandler(async (req, res) => {
-  const { role, organizationId } = req.user;
-  if (role !== "org_admin") return res.status(403).json({ message: "Access denied" });
+  const { organizationId } = req.user;
+  if (!settlesAny(req.user) || !notStudent(req.user)) return res.status(403).json({ message: "Ask your admin for Manage Reimbursements" });
   const type = String(req.body.type || "").trim();
   const maxAmount = Number(req.body.maxAmount);
   const minAmount = Number(req.body.minAmount) || 0;
@@ -100,8 +101,8 @@ router.post("/policies", asyncHandler(async (req, res) => {
 }));
 
 router.delete("/policies/:type", asyncHandler(async (req, res) => {
-  const { role, organizationId } = req.user;
-  if (role !== "org_admin") return res.status(403).json({ message: "Access denied" });
+  const { organizationId } = req.user;
+  if (!settlesAny(req.user) || !notStudent(req.user)) return res.status(403).json({ message: "Ask your admin for Manage Reimbursements" });
   await ClaimPolicy.findOneAndDelete({ organizationId, type: req.params.type });
   res.json({ message: "Policy removed" });
 }));
@@ -118,6 +119,26 @@ router.get("/approvers", asyncHandler(async (req, res) => {
 
 // ── Raising a request ──────────────────────────────────────────────────────────
 
+// A request's own fields, checked against the claim limits. Used when it is raised and when its requester edits it.
+async function readClaimFields(body, organizationId) {
+  const title = String(body.title || "").trim().slice(0, 150);
+  const type = String(body.category || body.type || "").trim().slice(0, 60);
+  const description = String(body.description || "").trim().slice(0, 2000);
+  const amount = Number(body.amount);
+  const expenseDate = new Date(String(body.expenseDate || ""));
+  if (!title || !type || !description || body.amount === undefined || body.amount === "" || !body.expenseDate) {
+    throw httpError(400, "Title, category, amount, expense date and description are required");
+  }
+  if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) throw httpError(400, "Amount must be a positive number");
+  if (Number.isNaN(expenseDate.getTime())) throw httpError(400, "Expense date is not a valid date");
+  if (expenseDate.getTime() > Date.now() + 86400000) throw httpError(400, "Expense date can't be in the future");
+  const policy = await ClaimPolicy.findOne({ organizationId, type });
+  if (policy && (amount < policy.minAmount || amount > policy.maxAmount)) {
+    throw httpError(400, `Amount must be between ${money(policy.minAmount)} and ${money(policy.maxAmount)} for ${type} requests`);
+  }
+  return { title, type, description, amount, expenseDate };
+}
+
 router.post("/", requireCreator, upload, asyncHandler(async (req, res) => {
   const { user } = req;
   const files = [...(req.files?.attachments || []), ...(req.files?.invoice || [])];
@@ -126,22 +147,7 @@ router.post("/", requireCreator, upload, asyncHandler(async (req, res) => {
     if (files.length > MAX_FILES) throw httpError(400, `Attach at most ${MAX_FILES} files`);
     if (files.some((f) => !hasValidSignature(f))) throw httpError(400, "An attachment's content does not match its file type");
 
-    const title = String(req.body.title || "").trim().slice(0, 150);
-    const type = String(req.body.category || req.body.type || "").trim().slice(0, 60);
-    const description = String(req.body.description || "").trim().slice(0, 2000);
-    const amount = Number(req.body.amount);
-    const expenseDate = new Date(String(req.body.expenseDate || ""));
-    if (!title || !type || !description || req.body.amount === undefined || req.body.amount === "" || !req.body.expenseDate) {
-      throw httpError(400, "Title, category, amount, expense date and description are required");
-    }
-    if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) throw httpError(400, "Amount must be a positive number");
-    if (Number.isNaN(expenseDate.getTime())) throw httpError(400, "Expense date is not a valid date");
-    if (expenseDate.getTime() > Date.now() + 86400000) throw httpError(400, "Expense date can't be in the future");
-
-    const policy = await ClaimPolicy.findOne({ organizationId: user.organizationId, type });
-    if (policy && (amount < policy.minAmount || amount > policy.maxAmount)) {
-      throw httpError(400, `Amount must be between ${money(policy.minAmount)} and ${money(policy.maxAmount)} for ${type} requests`);
-    }
+    const { title, type, description, amount, expenseDate } = await readClaimFields(req.body, user.organizationId);
     const approvers = await readApprovers(user, req.body);
 
     // Uploaded last, once the request is known to be valid. Raw public ids keep their extension.
@@ -244,6 +250,8 @@ router.get("/:id", asyncHandler(async (req, res) => {
     canPay: mayAct(claim, req.user, P.approve),
     canReject: mayAct(claim, req.user, P.reject),
     canChangeApprovers: OPEN.includes(claim.status) && notStudent(req.user) && can(req.user, P.assign),
+    canEdit: ownOpen(claim, req.user) && can(req.user, P.editOwn),
+    canCancel: ownOpen(claim, req.user) && can(req.user, P.cancelOwn),
   });
 }));
 
@@ -276,6 +284,47 @@ router.get("/:id/invoice", asyncHandler(async (req, res) => {
     body = fs.readFileSync(file);
   }
   await sendFile(res, body, `invoice${path.extname(name).toLowerCase()}`, typeOf(name)?.mime || "application/octet-stream");
+}));
+
+// The requester's own changes, only while nobody has decided the request. The conditional updates make a
+// decision and an edit or cancel that arrive together settle on whichever lands first.
+const ownOpen = (claim, user) => notStudent(user) && OPEN.includes(claim.status) && String(claim.userId?._id || claim.userId) === String(user._id);
+
+router.put("/:id", asyncHandler(async (req, res) => {
+  const { user } = req;
+  const claim = await loadVisible(req);
+  if (String(claim.userId) !== String(user._id)) throw httpError(403, "Only the requester can edit a request");
+  if (!notStudent(user) || !can(user, P.editOwn)) throw httpError(403, "Ask your admin for Edit Own Pending Requests");
+  const fields = await readClaimFields(req.body, user.organizationId);
+  const updated = await Reimbursement.findOneAndUpdate(
+    { _id: claim._id, organizationId: claim.organizationId, userId: user._id, status: { $in: OPEN } },
+    { $set: fields, $push: { history: { action: "edited", by: user._id, date: new Date() } } },
+    { new: true },
+  );
+  if (!updated) throw httpError(409, "This request was already decided, so it can't be changed");
+  const changed = ["title", "type", "amount", "description"].filter((k) => String(claim[k]) !== String(updated[k]));
+  if (String(claim.expenseDate?.toISOString?.()) !== String(updated.expenseDate?.toISOString?.())) changed.push("expenseDate");
+  await audit(updated, user, "edited", changed.length ? `Changed: ${changed.join(", ")}${changed.includes("amount") ? ` (${money(claim.amount)} to ${money(updated.amount)})` : ""}` : "No changes");
+  await logActivity(user._id, user.organizationId, "reimbursement_edited", `${updated.requestNo || updated._id} ${money(updated.amount)}`, req.ip);
+  res.json(updated);
+}));
+
+router.post("/:id/cancel", asyncHandler(async (req, res) => {
+  const { user } = req;
+  const claim = await loadVisible(req);
+  if (String(claim.userId) !== String(user._id)) throw httpError(403, "Only the requester can cancel a request");
+  if (!notStudent(user) || !can(user, P.cancelOwn)) throw httpError(403, "Ask your admin for Cancel Own Pending Requests");
+  const updated = await Reimbursement.findOneAndUpdate(
+    { _id: claim._id, organizationId: claim.organizationId, userId: user._id, status: { $in: OPEN } },
+    { $set: { status: "cancelled" }, $unset: { assignedTo: 1 }, $push: { history: { action: "cancelled", by: user._id, date: new Date() } } },
+    { new: true },
+  );
+  if (!updated) throw httpError(409, "This request was already decided, so it can't be cancelled");
+  await audit(updated, user, "cancelled", String(req.body.reason || "").trim().slice(0, 500));
+  await logActivity(user._id, user.organizationId, "reimbursement_cancelled", `${updated.requestNo || updated._id} ${money(updated.amount)}`, req.ip);
+  await notifyOnce([...(updated.approvers || []), claim.assignedTo].filter((id) => id && String(id) !== String(user._id)), updated.organizationId,
+    "Reimbursement cancelled", `${fullName(user)} cancelled request ${updated.title || updated.type} (${updated.requestNo || "request"})`, updated._id);
+  res.json(updated);
 }));
 
 router.put("/:id/approvers", asyncHandler(async (req, res) => {
@@ -315,10 +364,10 @@ function readPayment(body, user) {
 async function decide(req, res, status) {
   const { user } = req;
   const key = status === "paid" ? P.approve : P.reject;
-  if (!notStudent(user) || !can(user, key)) throw httpError(403, status === "paid" ? "Ask your admin for Mark as Paid" : "Ask your admin for Reject Requests");
+  if (!notStudent(user) || !can(user, key)) throw httpError(403, status === "paid" ? "Ask your admin for Approve & Mark as Paid" : "Ask your admin for Reject Requests");
   const claim = await loadVisible(req);
   if (String(claim.userId) === String(user._id)) throw httpError(403, "You can't decide your own request");
-  if (user.role !== "org_admin" && !isApprover(claim, user)) throw httpError(403, "You are not an approver of this request");
+  if (!settlesAny(user) && !isApprover(claim, user)) throw httpError(403, "You are not an approver of this request");
 
   let extra;
   if (status === "paid") extra = readPayment(req.body, user);

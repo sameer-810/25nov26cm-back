@@ -35,7 +35,7 @@ function roleDefaults(role, orgType) {
   const fits = (p) => !p.isModule && (!p.academyOnly || orgType === "academy") && (!p.companyOnly || orgType === "company");
   const keys = role === "org_admin" ? null : new Set(defaultAccess(role, orgType));
   return PERMISSIONS.filter((p) => fits(p) && (!keys || keys.has(p.key)))
-    .map((p) => ({ _id: p.key, resource: p.group, action: p.label, description: p.hint }));
+    .map((p) => ({ _id: p.key, resource: p.section || p.group, action: p.label, description: p.hint }));
 }
 
 router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (req, res) => {
@@ -74,7 +74,7 @@ router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (r
   const customRoles = dbRoles.map((role) => {
     const base = role.baseRole ? roleDefaults(role.baseRole, org?.type) : [];
     const own = (role.permissions || []).filter((k) => byKey.has(k) && !byKey.get(k).isModule && !base.some((b) => b._id === k))
-      .map((k) => ({ _id: k, resource: byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint }));
+      .map((k) => ({ _id: k, resource: byKey.get(k).section || byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint }));
     return { ...role, permissionKeys: role.permissions || [], permissions: [...base, ...own], userCount: holders.get(String(role._id)) || 0 };
   });
 
@@ -90,7 +90,7 @@ router.get("/catalog", ...roleMiddleware("org_admin"), asyncHandler(async (req, 
   const items = PERMISSIONS
     .filter((p) => (!p.academyOnly || org?.type === "academy") && (!p.companyOnly || org?.type === "company"))
     .map((p) => ({
-      key: p.key, label: p.label, hint: p.hint, module: p.module || null, isModule: !!p.isModule, requires: p.requires || null,
+      key: p.key, label: p.label, hint: p.hint, section: p.section || null, module: p.module || null, isModule: !!p.isModule, requires: p.requires || null,
       roles: holderRoles.filter((r) => offeredTo(p, r, org?.type)),
       available: !p.feature || org?.features?.[p.feature] !== false,
     }));

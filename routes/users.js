@@ -18,7 +18,7 @@ const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, granta
 const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 const { escapeRegex } = require("../utils/mcq/scope");
-const { canEditStudents, assertVisibleStudents } = require("../utils/academy/studentAccess");
+const { canEditStudents, assertVisibleStudents, studentScope } = require("../utils/academy/studentAccess");
 const { importMembers } = require("../utils/memberImport");
 const { importStudents } = require("../utils/studentImport");
 
@@ -46,8 +46,11 @@ router.get("/", asyncHandler(async (req, res) => {
   } else if (["org_admin", "manager"].includes(userRole)) {
     filter.organizationId = organizationId;
   } else if (userRole === "teacher") {
+    // A teacher's students: the same set as the Students page (batches they teach and students assigned to them).
     filter.organizationId = organizationId;
-    filter.assignedTeacher = req.user._id;
+    filter.role = "student";
+    const scope = await studentScope(req.user);
+    if (scope) filter._id = { $in: scope };
   } else if (can(req.user, "members")) {
     // The Members switch opens a read-only directory: names and roles, no contact details.
     const people = await User.find({ organizationId, isActive: true, role: { $ne: "superadmin" }, ...(req.query.role ? { role: String(req.query.role) } : {}) })
@@ -114,12 +117,18 @@ router.get("/login-details", ...roleMiddleware("superadmin", "org_admin"), async
 
 // Full records go only to people who legitimately manage the user. Everyone
 // else in the same organization gets a minimal public profile (no contact data).
-function canViewFullProfile(actor, target) {
+async function canViewFullProfile(actor, target) {
   if (String(actor._id) === String(target._id)) return true;
   if (actor.role === "superadmin" || actor.role === "org_admin") return true;
   if (actor.role === "manager") return target.role === "employee";
-  if (actor.role === "teacher") return target.role === "student" && String(target.assignedTeacher) === String(actor._id);
+  if (actor.role === "teacher") return target.role === "student" && await teachesStudent(actor, target._id);
   return false;
+}
+
+// Whether a teacher may see and manage this student (utils/academy/studentAccess.js decides).
+async function teachesStudent(teacher, studentId) {
+  const scope = await studentScope(teacher);
+  return scope === null || scope.some((id) => String(id) === String(studentId));
 }
 
 router.get("/:id", asyncHandler(async (req, res) => {
@@ -132,7 +141,7 @@ router.get("/:id", asyncHandler(async (req, res) => {
   if (role !== "superadmin" && String(targetOrgId) !== String(organizationId)) {
     return res.status(403).json({ message: "Access denied" });
   }
-  if (canViewFullProfile(req.user, user)) return res.json(user);
+  if (await canViewFullProfile(req.user, user)) return res.json(user);
 
   return res.json({ _id: user._id, firstName: user.firstName, lastName: user.lastName, username: user.username, role: user.role, isActive: user.isActive });
 }));
@@ -201,6 +210,8 @@ async function loadManagedUser(req) {
     const manageable = manageableRoles(actorRole);
     const allowed = base === "custom" ? manageable.length > 0 : manageable.includes(base);
     if (!allowed) throw httpError(403, "Cannot modify this user");
+    // Teachers manage only their own students, never another teacher's.
+    if (actorRole === "teacher" && !(await teachesStudent(req.user, target._id))) throw httpError(404, "User not found");
   }
   return target;
 }

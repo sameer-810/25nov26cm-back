@@ -37,19 +37,32 @@ const CHILDREN = [
   { key: "attendance", module: "workforce", label: "Attendance", hint: "Daily attendance pages and check-in", feature: "attendance", defaults: EVERYONE, grant: ["member"], paths: ["/api/attendance"] },
   // Students' daily attendance for people who are not their teacher. Teachers mark their own students as part of their role.
   { key: "studentAttendance", module: "workforce", label: "Student Attendance", hint: "See every student and mark or correct their daily attendance, across all batches", feature: "attendance", academyOnly: true, defaults: ["manager"], grant: ["employee", "member"], requires: "attendance" },
-  { key: "leaves", module: "workforce", label: "Leave", hint: "Leave requests and balances", feature: "leaves", defaults: EVERYONE, grant: [], paths: ["/api/leaves"] },
+  // Leave Requests: the page, and the finer permissions inside it (routes/leaves.js). Who a person may
+  // decide for is still their team (a teacher's students, a manager's employees) unless they have View All.
+  { key: "leaves", module: "workforce", section: "Leave Requests", label: "Leave Requests", hint: "Open the Leave page with balances", feature: "leaves", split: true, defaults: EVERYONE, grant: [], paths: ["/api/leaves"] },
+  { key: "leavesViewOwn", module: "workforce", section: "Leave Requests", label: "View Own Requests", hint: "Their own leave requests and balance", feature: "leaves", basic: true, defaults: EVERYONE, grant: [], requires: "leaves" },
+  { key: "leavesCreate", module: "workforce", section: "Leave Requests", label: "Submit Leave Requests", hint: "Ask for leave", feature: "leaves", basic: true, defaults: EVERYONE, grant: [], requires: "leaves" },
+  { key: "leavesEditOwn", module: "workforce", section: "Leave Requests", label: "Edit Own Pending Requests", hint: "Change their own request while it is still pending", feature: "leaves", basic: true, defaults: EVERYONE, grant: [], requires: "leaves" },
+  { key: "leavesCancelOwn", module: "workforce", section: "Leave Requests", label: "Cancel Own Requests", hint: "Withdraw their own pending request, or approved leave that hasn't started", feature: "leaves", basic: true, defaults: EVERYONE, grant: [], requires: "leaves" },
+  { key: "leavesViewAll", module: "workforce", section: "Leave Requests", label: "View All Leave Requests", hint: "Every leave request in the organization, not only their team's", feature: "leaves", defaults: [], grant: STAFF, requires: "leaves" },
+  { key: "leavesApprove", module: "workforce", section: "Leave Requests", label: "Approve Leave Requests", hint: "Approve the requests they can see (never their own)", feature: "leaves", defaults: ["manager", "teacher"], grant: ["employee"], requires: "leaves" },
+  { key: "leavesReject", module: "workforce", section: "Leave Requests", label: "Reject Leave Requests", hint: "Reject the requests they can see (never their own)", feature: "leaves", defaults: ["manager", "teacher"], grant: ["employee"], requires: "leaves" },
+  { key: "leavesManage", module: "workforce", section: "Leave Requests", label: "Manage Leave Requests", hint: "Correct, revoke or delete the requests they can see", feature: "leaves", defaults: [], grant: STAFF, requires: "leaves" },
   { key: "timeTracking", module: "workforce", label: "Own Time Tracking", hint: "Log their own working time", feature: "timeTracking", defaults: STAFF, grant: ["student", "member"], paths: ["/api/timetracking"] },
   { key: "teamTimeTracking", module: "workforce", label: "Employee Time Tracking", hint: "See everyone's time entries in the organization", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
   { key: "timeApproval", module: "workforce", label: "Approve Manual Time", hint: "Approve or reject manual time entries of the people they supervise", feature: "timeTracking", defaults: ["manager"], grant: ["teacher", "employee"], requires: "timeTracking" },
   // Reimbursements: the page, and the finer permissions inside it. Students never raise or decide requests.
-  { key: "reimbursements", module: "workforce", label: "Reimbursements", hint: "Open the Reimbursements page", split: true, defaults: CLAIMANTS, grant: ["teacher", "member"], paths: ["/api/reimbursements"] },
-  { key: "reimbursementsViewOwn", module: "workforce", label: "See Own Requests", hint: "Their own reimbursement requests and totals", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
-  { key: "reimbursementsCreate", module: "workforce", label: "Raise Requests", hint: "Raise reimbursement requests and choose their approvers", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
-  { key: "reimbursementsAssignApprovers", module: "workforce", label: "Change Approvers", hint: "Change the approvers of a pending request they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
-  { key: "reimbursementsApprove", module: "workforce", label: "Mark as Paid", hint: "Mark requests they approve as paid (Admin, Manager and Member accounts can be approvers)", defaults: ["manager"], grant: ["member"], requires: "reimbursements" },
-  { key: "reimbursementsReject", module: "workforce", label: "Reject Requests", hint: "Reject requests they approve, with a reason", defaults: ["manager"], grant: ["member"], requires: "reimbursements" },
-  { key: "reimbursementsViewAll", module: "workforce", label: "See All Requests", hint: "Every reimbursement request in the organization", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
-  { key: "reimbursementsViewReports", module: "workforce", label: "Reimbursement Reports", hint: "Totals and Excel/PDF export of the requests they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
+  { key: "reimbursements", module: "workforce", section: "Reimbursements", label: "Reimbursements", hint: "Open the Reimbursements page", split: true, defaults: CLAIMANTS, grant: ["teacher", "member"], paths: ["/api/reimbursements"] },
+  { key: "reimbursementsViewOwn", module: "workforce", section: "Reimbursements", label: "See Own Requests", hint: "Their own reimbursement requests and totals", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
+  { key: "reimbursementsCreate", module: "workforce", section: "Reimbursements", label: "Raise Requests", hint: "Raise reimbursement requests and choose their approvers", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
+  { key: "reimbursementsEditOwn", module: "workforce", section: "Reimbursements", label: "Edit Own Pending Requests", hint: "Change their own request while nobody has decided it", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
+  { key: "reimbursementsCancelOwn", module: "workforce", section: "Reimbursements", label: "Cancel Own Pending Requests", hint: "Withdraw their own request while nobody has decided it", basic: true, defaults: CLAIMANTS, grant: ["teacher", "member"], requires: "reimbursements" },
+  { key: "reimbursementsAssignApprovers", module: "workforce", section: "Reimbursements", label: "Change Approvers", hint: "Change the approvers of a pending request they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
+  { key: "reimbursementsApprove", module: "workforce", section: "Reimbursements", label: "Approve & Mark as Paid", hint: "Approve the requests they decide by marking them paid (Admin, Manager and Member accounts can be approvers)", defaults: ["manager"], grant: ["member"], requires: "reimbursements" },
+  { key: "reimbursementsReject", module: "workforce", section: "Reimbursements", label: "Reject Requests", hint: "Reject requests they approve, with a reason", defaults: ["manager"], grant: ["member"], requires: "reimbursements" },
+  { key: "reimbursementsViewAll", module: "workforce", section: "Reimbursements", label: "See All Requests", hint: "Every reimbursement request in the organization", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
+  { key: "reimbursementsViewReports", module: "workforce", section: "Reimbursements", label: "Reimbursement Reports", hint: "Totals and Excel/PDF export of the requests they can see", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
+  { key: "reimbursementsManage", module: "workforce", section: "Reimbursements", label: "Manage Reimbursements", hint: "Set claim limits, and approve or reject any open request like an admin (never their own)", defaults: [], grant: [...STAFF, "member"], requires: "reimbursements" },
 
   { key: "crm", module: "sales", label: "CRM Leads", hint: "Work the leads assigned to them", feature: "crm", defaults: [], grant: [...STAFF, "member"] },
   { key: "crmTransfer", module: "sales", label: "Transfer leads", hint: "Hand their own leads to a colleague", feature: "crm", defaults: [], grant: ["manager", "teacher", "employee", "member"], requires: "crm" },
@@ -212,7 +225,7 @@ function catalog(role, org) {
   const keys = new Set(shown.map((p) => p.key));
   const usable = (m) => keys.has(m.key) && (m.key === "members" || PERMISSIONS.some((c) => c.module === m.key && keys.has(c.key)));
   const roleHasAny = (m) => PERMISSIONS.some((p) => (p.key === m.key || p.module === m.key) && offeredTo(p, role, org?.type));
-  const describe = ({ key, group, label, hint, requires, module, isModule, defaults }) => ({ key, group, label, hint, requires, module, isModule: !!isModule, byRole: defaults.includes(role) });
+  const describe = ({ key, group, section, label, hint, requires, module, isModule, defaults }) => ({ key, group, section: section || null, label, hint, requires, module, isModule: !!isModule, byRole: defaults.includes(role) });
   return PERMISSIONS
     .filter((p) => p.isModule || keys.has(p.key))
     .map((p) => {

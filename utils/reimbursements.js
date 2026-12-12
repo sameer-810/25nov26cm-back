@@ -15,11 +15,14 @@ const P = {
   approve: "reimbursementsApprove",
   reject: "reimbursementsReject",
   reports: "reimbursementsViewReports",
+  editOwn: "reimbursementsEditOwn",
+  cancelOwn: "reimbursementsCancelOwn",
+  manage: "reimbursementsManage",
 };
 const APPROVER_ROLES = ["org_admin", "manager", "member"];
 // Requests from the earlier manager -> admin workflow that were never finished count as pending.
 const OPEN = ["pending", "pending_manager", "forwarded", "approved_manager"];
-const STATUS_GROUPS = { pending: OPEN, paid: ["paid"], rejected: ["rejected"], approved: ["approved_final"] };
+const STATUS_GROUPS = { pending: OPEN, paid: ["paid"], rejected: ["rejected"], cancelled: ["cancelled"], approved: ["approved_final"] };
 const TABS = ["all", "mine", "assigned", "pending", "paid", "rejected"];
 
 const fullName = (u) => [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim() || u?.username || "";
@@ -33,7 +36,7 @@ const mayDecide = (user) => APPROVER_ROLES.includes(user.role) && (can(user, P.a
 function visibleQuery(user) {
   const org = { organizationId: oid(user.organizationId) };
   if (user.role === "student") return null;
-  if (can(user, P.viewAll)) return org;
+  if (can(user, P.viewAll) || can(user, P.manage)) return org;
   const me = oid(user._id);
   const or = [{ approvers: me }, { assignedTo: me }, { "decision.by": me }, { "history.by": me }];
   if (can(user, P.viewOwn)) or.push({ userId: me });
@@ -90,7 +93,7 @@ function listQuery(user, q = {}) {
 // Count and amount per status group for the same filters.
 async function totals(Model, query) {
   const rows = await Model.aggregate([{ $match: query }, { $group: { _id: "$status", count: { $sum: 1 }, amount: { $sum: "$amount" } } }]);
-  const out = { count: 0, amount: 0, pending: { count: 0, amount: 0 }, paid: { count: 0, amount: 0 }, rejected: { count: 0, amount: 0 }, approved: { count: 0, amount: 0 } };
+  const out = { count: 0, amount: 0, pending: { count: 0, amount: 0 }, paid: { count: 0, amount: 0 }, rejected: { count: 0, amount: 0 }, cancelled: { count: 0, amount: 0 }, approved: { count: 0, amount: 0 } };
   for (const row of rows) {
     const group = Object.keys(STATUS_GROUPS).find((g) => STATUS_GROUPS[g].includes(row._id));
     out.count += row.count;

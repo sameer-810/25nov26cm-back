@@ -33,7 +33,7 @@ const reimbursementSchema = new mongoose.Schema(
     extraFields: { type: mongoose.Schema.Types.Mixed, default: {} },
     status: {
       type: String,
-      enum: ["pending", "paid", "rejected", "pending_manager", "approved_manager", "forwarded", "approved_final"],
+      enum: ["pending", "paid", "rejected", "cancelled", "pending_manager", "approved_manager", "forwarded", "approved_final"],
       default: "pending",
     },
     // The one final decision. Written once, by a conditional update, never changed after.

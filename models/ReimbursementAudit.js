@@ -6,7 +6,7 @@ const reimbursementAuditSchema = new mongoose.Schema(
   {
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
     reimbursementId: { type: mongoose.Schema.Types.ObjectId, ref: "Reimbursement", required: true },
-    action: { type: String, enum: ["submitted", "approvers_changed", "paid", "rejected"], required: true },
+    action: { type: String, enum: ["submitted", "edited", "cancelled", "approvers_changed", "paid", "rejected"], required: true },
     by: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     byName: { type: String, default: "" },
     details: { type: String, default: "" },
