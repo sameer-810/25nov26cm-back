@@ -1,6 +1,7 @@
 // The student directory and its switches: All Students (see), Assign Students, Edit Students.
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
 const { startServer, makeClient, buildWorld, createUser } = require("./helpers");
 
 let server;
@@ -36,6 +37,7 @@ before(async () => {
 });
 
 after(async () => {
+  await mongoose.disconnect();
   if (server) await server.stop();
 });
 
@@ -139,5 +141,45 @@ describe("directory options", () => {
     const teacher = await ok(api.get("/api/students/options", { token: w.teacher1.token }));
     assert.deepEqual(teacher.batches.map((b) => b._id), [batch1._id]);
     assert.equal((await api.get("/api/students/options", { token: w.s1.token })).status, 403);
+  });
+});
+
+describe("course filter", () => {
+  test("lists every course, batch or not, and finds students by course link, batch or typed name", async () => {
+    await mongoose.connect(server.uri);
+    const User = require("../models/User");
+    const make = (title) => ok(api.post("/api/courses", { token: w.adminA, body: { title } }), 201);
+    const fullStack = await make(`Full Stack Development ${w.tag}`);
+    const marketing = await make(`Digital Marketing ${w.tag}`);
+    const options = await ok(api.get("/api/students/options", { token: w.adminA }));
+    for (const c of [fullStack, marketing, course]) assert.ok(options.courses.some((x) => x._id === c._id), c.title);
+
+    // s1 is linked to the course; a third student only has it typed, in other case and spacing (an import).
+    await ok(api.post("/api/students/assign", { token: w.adminA, body: { studentIds: [w.s1.user._id], courseId: fullStack._id } }));
+    const typed = await createUser(api, w.adminA, { username: `s3${w.tag}`, firstName: "Stu", lastName: "Three", role: "student" }, { loginAs: false });
+    await User.updateOne({ _id: typed.user._id }, { course: `full-stack   DEVELOPMENT ${w.tag.toUpperCase()}` });
+    const odd = await createUser(api, w.adminA, { username: `s4${w.tag}`, firstName: "Stu", lastName: "Four", role: "student" }, { loginAs: false });
+    await User.updateOne({ _id: odd.user._id }, { course: "Full Stack" });
+
+    const byCourse = await ok(directory(w.adminA, `?courseId=${fullStack._id}`));
+    assert.deepEqual(ids(byCourse.students), [w.s1.user._id, typed.user._id].sort());
+    for (const s of byCourse.students) assert.ok(s.courses.some((c) => c._id === fullStack._id), s.username);
+    assert.equal((await ok(directory(w.adminA, `?courseId=${marketing._id}`))).students.length, 0);
+    // A name that isn't a course is shown as typed but matches no course.
+    const all = await ok(directory(w.adminA));
+    const oddRow = all.students.find((s) => s._id === odd.user._id);
+    assert.deepEqual([oddRow.courses, oddRow.course, oddRow.batches], [[], "Full Stack", []]);
+
+    // Combined with batch, teacher, status and search.
+    assert.deepEqual(ids((await ok(directory(w.adminA, `?courseId=${fullStack._id}&batchId=${batch1._id}`))).students), [w.s1.user._id]);
+    assert.deepEqual(ids((await ok(directory(w.adminA, `?courseId=${fullStack._id}&teacherId=${w.teacher1.user._id}`))).students), [w.s1.user._id]);
+    assert.deepEqual(ids((await ok(directory(w.adminA, `?courseId=${fullStack._id}&q=Three&status=active`))).students), [typed.user._id]);
+    assert.equal((await ok(directory(w.adminA, `?courseId=${fullStack._id}&status=inactive`))).students.length, 0);
+
+    // A teacher still sees only their own students through the filter.
+    assert.deepEqual(ids((await ok(directory(w.teacher1.token, `?courseId=${fullStack._id}`))).students), [w.s1.user._id]);
+    assert.equal((await ok(directory(w.teacher2.token, `?courseId=${fullStack._id}`))).students.length, 0);
+    // Another academy's admin finds none of them.
+    assert.equal((await ok(directory(w.adminB, `?courseId=${fullStack._id}`))).students.length, 0);
   });
 });

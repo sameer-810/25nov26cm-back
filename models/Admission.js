@@ -14,7 +14,8 @@ const admissionSchema = new mongoose.Schema(
     parentPhone: { type: String, trim: true, default: "", maxlength: 40 },
     education: { type: String, trim: true, default: "", maxlength: 120 },
     courseId: { type: ObjectId, ref: "Course", required: true },
-    batchId: { type: ObjectId, ref: "Batch", required: true },
+    // Optional: a student can join a course before a batch is arranged.
+    batchId: { type: ObjectId, ref: "Batch", default: null },
     status: { type: String, enum: ["applied", "approved", "rejected", "enrolled"], default: "applied" },
     notes: { type: String, default: "", maxlength: 2000 },
     studentId: { type: ObjectId, ref: "User" },

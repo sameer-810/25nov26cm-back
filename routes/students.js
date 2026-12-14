@@ -22,6 +22,9 @@ const name = (u) => (u ? `${u.firstName} ${u.lastName === "-" ? "" : u.lastName}
 
 router.use(authMiddleware);
 
+// Course names compared loosely: "Mscit & Ai" is "MSCIT & AI". Letters and digits only, "&" read as "and".
+const courseKey = (text) => String(text || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+
 const idParam = (value, label) => {
   if (!value) return null;
   if (!isObjectId(String(value))) throw httpError(400, `Invalid ${label}`);
@@ -39,10 +42,10 @@ router.get("/options", asyncHandler(async (req, res) => {
     User.find({ organizationId, role: "teacher", isActive: true }).select("firstName lastName").sort({ firstName: 1 }).lean(),
     Course.find({ organizationId, isActive: true }).select("title").sort({ title: 1 }).limit(500).lean(),
   ]);
-  const courses = new Map(batches.filter((b) => b.courseId).map((b) => [String(b.courseId._id), { _id: b.courseId._id, title: b.courseId.title }]));
   res.json({
     batches: batches.map((b) => ({ _id: b._id, batchName: b.batchName, course: b.courseId?.title || "" })),
-    courses: [...courses.values()].sort((x, y) => x.title.localeCompare(y.title)),
+    // The course filter lists every course, including ones with no batch yet.
+    courses: allCourses,
     teachers: teachers.map((t) => ({ _id: t._id, name: name(t) })),
     // Every course, for enrolling a student before a batch is arranged.
     allCourses,
@@ -67,8 +70,20 @@ router.get("/", asyncHandler(async (req, res) => {
   }
   const batchId = idParam(req.query.batchId, "batch");
   if (batchId) and.push({ _id: { $in: await Batch.find({ _id: batchId, organizationId }).distinct("students") } });
+  const courses = await Course.find({ organizationId }).select("title isActive").lean();
+  const titles = new Map(courses.map((c) => [String(c._id), c.title]));
+  const byKey = new Map(courses.filter((c) => c.isActive && courseKey(c.title)).map((c) => [courseKey(c.title), { _id: c._id, title: c.title }]));
   const courseId = idParam(req.query.courseId, "course");
-  if (courseId) and.push({ _id: { $in: await Batch.find({ organizationId, courseId, isActive: true }).distinct("students") } });
+  if (courseId) {
+    // On the course, in a batch of it, or with it typed on their record (an import) under the same name.
+    const title = titles.get(courseId);
+    const typed = title ? (await User.distinct("course", { organizationId, role: "student" })).filter((t) => t && courseKey(t) === courseKey(title)) : [];
+    and.push({ $or: [
+      { courseIds: courseId },
+      { _id: { $in: await Batch.find({ organizationId, courseId, isActive: true }).distinct("students") } },
+      ...(typed.length ? [{ course: { $in: typed } }] : []),
+    ] });
+  }
   const teacherId = idParam(req.query.teacherId, "teacher");
   if (teacherId) {
     const taught = await Batch.find({ organizationId, teacherId, isActive: true }).distinct("students");
@@ -79,19 +94,28 @@ router.get("/", asyncHandler(async (req, res) => {
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
   const [total, students] = await Promise.all([
     User.countDocuments(filter),
-    User.find(filter).select("firstName lastName username userId isActive course assignedTeacher certificate")
+    User.find(filter).select("firstName lastName username userId isActive course courseIds assignedTeacher certificate")
       .populate("assignedTeacher", "firstName lastName").sort({ firstName: 1, lastName: 1 })
       .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).lean(),
   ]);
   const batches = await Batch.find({ organizationId, isActive: true, students: { $in: students.map((s) => s._id) } })
-    .select("batchName students").lean();
+    .select("batchName students courseId").lean();
   res.json({
-    students: students.map((s) => ({
-      ...s,
-      teacher: s.assignedTeacher ? { _id: s.assignedTeacher._id, name: name(s.assignedTeacher) } : null,
-      assignedTeacher: undefined,
-      batches: batches.filter((b) => b.students.some((id) => String(id) === String(s._id))).map((b) => ({ _id: b._id, batchName: b.batchName })),
-    })),
+    students: students.map((s) => {
+      const own = batches.filter((b) => b.students.some((id) => String(id) === String(s._id)));
+      // The same courses the course filter finds the student under.
+      const ids = new Set([...(s.courseIds || []), ...own.map((b) => b.courseId)].filter(Boolean).map(String));
+      const typed = byKey.get(courseKey(s.course));
+      if (typed) ids.add(String(typed._id));
+      return {
+        ...s,
+        courseIds: undefined,
+        courses: [...ids].filter((id) => titles.has(id)).map((id) => ({ _id: id, title: titles.get(id) })),
+        teacher: s.assignedTeacher ? { _id: s.assignedTeacher._id, name: name(s.assignedTeacher) } : null,
+        assignedTeacher: undefined,
+        batches: own.map((b) => ({ _id: b._id, batchName: b.batchName })),
+      };
+    }),
     total,
     page,
     pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),

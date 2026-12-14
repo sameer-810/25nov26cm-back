@@ -249,6 +249,36 @@ describe("admissions", () => {
     await ok(api.del(`/api/admissions/${taken._id}`, { token: w.adminA }));
   });
 
+  test("the batch is optional: a student joins the course now and a batch later", async () => {
+    // Its own course and batch, so the lecture tests below still count only their students.
+    const bio = await makeCourse(w.adminA, "Biology");
+    const bioBatch = await makeBatch(w.adminA, bio._id, w.teacher1.user._id, "Biology Morning");
+    const mail = `nobatch${w.tag}@example.test`;
+    assert.equal(await status(apply(w.adminA, { email: mail, courseId: undefined, batchId: undefined })), 400);
+    const pending = await ok(apply(w.adminA, { email: mail, courseId: bio._id, batchId: undefined }), 201);
+    assert.equal(pending.batchId, null);
+    assert.equal(pending.courseId.title, bio.title);
+    await ok(post(`/api/admissions/${pending._id}/review`, w.adminA, { decision: "approved" }));
+    const { student } = await ok(post(`/api/admissions/${pending._id}/enrol`, w.adminA), 201);
+
+    const saved = await User.findById(student._id).lean();
+    assert.deepEqual(saved.courseIds.map(String), [bio._id]);
+    assert.ok(!saved.assignedTeacher);
+    assert.equal((await ok(get(`/api/batches/${bioBatch._id}`, w.adminA))).students.some((s) => String(s._id) === String(student._id)), false);
+
+    const find = async (query) => (await ok(get(`/api/students?${query}`, w.adminA))).students.find((s) => String(s._id) === String(student._id));
+    const listed = await find(`courseId=${bio._id}`);
+    assert.deepEqual(listed.batches, []);
+    assert.deepEqual(listed.courses.map((c) => c.title), [bio.title]);
+
+    await ok(post("/api/students/assign", w.adminA, { studentIds: [student._id], batchId: bioBatch._id }));
+    assert.deepEqual((await find(`batchId=${bioBatch._id}&courseId=${bio._id}`)).batches.map((b) => b._id), [bioBatch._id]);
+    const after = await ok(get(`/api/admissions/${pending._id}`, w.adminA));
+    assert.equal(after.status, "enrolled");
+    assert.equal(after.batchId, null);
+    assert.equal(after.courseId.title, bio.title);
+  });
+
   test("another organization can't read or change an application", async () => {
     assert.equal(await status(get(`/api/admissions/${application._id}`, w.adminB)), 404);
     assert.equal((await ok(get("/api/admissions", w.adminB))).total, 0);

@@ -7,6 +7,7 @@ const Enquiry = require("../models/Enquiry");
 const Course = require("../models/Course");
 const Batch = require("../models/Batch");
 const User = require("../models/User");
+const StudentAssignment = require("../models/StudentAssignment");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, isValidEmail, normalizeEmail, httpError } = require("../utils/identity");
@@ -49,12 +50,13 @@ async function loadAdmission(req) {
   return admission;
 }
 
-// The batch must be live and run the chosen course, both in this organization.
+// The course is required and must be live. The batch is optional (it can be arranged after admission),
+// but a chosen batch must be live and run that course, both in this organization.
 async function assertPlacement(courseId, batchId, organizationId) {
   const [course] = await assertInOrganization(Course, courseId, organizationId, "courseId", { isActive: true });
-  const [batch] = await assertInOrganization(Batch, batchId, organizationId, "batchId", { isActive: true, courseId: course || null });
-  if (!course || !batch) throw httpError(400, "Course and batch are required");
-  return { courseId: course, batchId: batch };
+  if (!course) throw httpError(400, "Course is required");
+  const [batch] = await assertInOrganization(Batch, batchId, organizationId, "batchId", { isActive: true, courseId: course });
+  return { courseId: course, batchId: batch || null };
 }
 
 function details(body) {
@@ -157,8 +159,11 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
         result = null;
         return;
       }
-      const batch = await Batch.findOne({ _id: admission.batchId, organizationId, isActive: true }).select("teacherId organizationId").session(session);
-      if (!batch) throw httpError(409, "The batch is no longer active. Choose another batch first");
+      // No batch yet: the student joins the course only, and is placed in a batch later.
+      const batch = admission.batchId
+        ? await Batch.findOne({ _id: admission.batchId, organizationId, isActive: true }).select("teacherId organizationId").session(session)
+        : null;
+      if (admission.batchId && !batch) throw httpError(409, "The batch is no longer active. Choose another batch first");
       const username = await usernameFor(admission.email);
       const { user, tempPassword } = await createMember(role, organizationId, {
         username,
@@ -169,10 +174,15 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
         education: admission.education,
         parentWhatsapp: admission.parentPhone,
         role: "student",
-      }, { session, assignedTeacher: batch.teacherId, asStudent: true });
+      }, { session, assignedTeacher: batch?.teacherId, asStudent: true });
       admission.studentId = user._id;
       await admission.save({ session });
-      await Batch.updateOne({ _id: batch._id }, { $addToSet: { students: user._id } }, { session });
+      if (batch) {
+        await Batch.updateOne({ _id: batch._id }, { $addToSet: { students: user._id } }, { session });
+      } else {
+        await User.updateOne({ _id: user._id }, { $addToSet: { courseIds: admission.courseId } }, { session });
+        await StudentAssignment.create([{ organizationId, studentId: user._id, kind: "course_added", courseId: admission.courseId, byUserId: req.user._id }], { session });
+      }
       if (admission.enquiryId) {
         await Enquiry.updateOne({ _id: admission.enquiryId, organizationId }, { status: "completed" }, { session });
       }
