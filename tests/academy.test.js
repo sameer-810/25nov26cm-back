@@ -279,6 +279,58 @@ describe("admissions", () => {
     assert.equal(after.courseId.title, bio.title);
   });
 
+  test("admission fees: checked, editable before enrolling, billed once with the first receipt", async () => {
+    // Its own course and batch, so the lecture and report tests below count only their own data.
+    const acc = await makeCourse(w.adminA, "Accounts");
+    const accBatch = await makeBatch(w.adminA, acc._id, w.teacher1.user._id, "Accounts Morning");
+    const mail = `fees${w.tag}@example.test`;
+    assert.equal(await status(apply(w.adminA, { email: mail, totalFeeMinor: 1000000, paidAtAdmissionMinor: 1500000 })), 400);
+    assert.equal(await status(apply(w.adminA, { email: mail, totalFeeMinor: -5 })), 400);
+    assert.equal(await status(apply(w.adminA, { email: mail, totalFeeMinor: 1000000, paidAtAdmissionMinor: 100, paymentMethod: "gold" })), 400);
+    // The manager who made the application corrects its fees before it is enrolled.
+    const draft = await ok(apply(manager.token, { email: mail, courseId: acc._id, batchId: accBatch._id, totalFeeMinor: 4000000, paidAtAdmissionMinor: 500000, paymentMethod: "upi" }), 201);
+    const fixed = await ok(put(`/api/admissions/${draft._id}`, manager.token, {
+      firstName: "Ravi", lastName: "Kumar", email: mail, education: "Grade 12", courseId: acc._id, batchId: accBatch._id,
+      totalFeeMinor: 5000000, paidAtAdmissionMinor: 2000000, paymentMethod: "upi", feeDueDate: "2099-01-31",
+    }));
+    assert.deepEqual([fixed.totalFeeMinor, fixed.paidAtAdmissionMinor, fixed.paymentMethod], [5000000, 2000000, "upi"]);
+    const Log = require("../models/ActivityLog");
+    assert.ok(await Log.exists({ action: "admission_updated", details: /totalFeeMinor/ }));
+
+    await ok(post(`/api/admissions/${draft._id}/review`, w.adminA, { decision: "approved" }));
+    const enrolled = await ok(post(`/api/admissions/${draft._id}/enrol`, w.adminA), 201);
+    assert.match(enrolled.student.userId, /\d+$/);
+    await ok(post(`/api/admissions/${draft._id}/enrol`, w.adminA)); // a repeat bills nothing more
+
+    const account = await ok(get(`/api/fees/students/${enrolled.student._id}`, w.adminA));
+    assert.equal(account.invoices.length, 1);
+    assert.deepEqual([account.summary.billedMinor, account.summary.paidMinor, account.summary.outstandingMinor], [5000000, 2000000, 3000000]);
+    assert.equal(account.invoices[0].dueDate, "2099-01-31");
+    assert.equal(account.payments.length, 1);
+    assert.deepEqual([account.payments[0].amountMinor, account.payments[0].method, account.payments[0].receiptKey], [2000000, "upi", `${account.invoices[0].invoiceKey}-R1`]);
+    assert.equal(String(enrolled.admission.invoiceId?._id || enrolled.admission.invoiceId), String(account.invoices[0]._id));
+    assert.ok(await Log.exists({ action: "admission_enrolled" }));
+    // Undo the receipt the usual way, so the collection report test below counts only its own payments.
+    await ok(post(`/api/fees/payments/${account.payments[0]._id}/reverse`, w.adminA, { notes: "Test cleanup" }), 201);
+  });
+
+  test("students enrolled at the same moment get distinct, sequential User IDs", async () => {
+    const ids = await makeCourse(w.adminA, "Statistics");
+    const idsBatch = await makeBatch(w.adminA, ids._id, w.teacher1.user._id, "Statistics Morning");
+    const drafts = [];
+    for (let i = 0; i < 4; i += 1) {
+      const draft = await ok(apply(w.adminA, { email: `seq${i}${w.tag}@example.test`, courseId: ids._id, batchId: idsBatch._id }), 201);
+      await ok(post(`/api/admissions/${draft._id}/review`, w.adminA, { decision: "approved" }));
+      drafts.push(draft);
+    }
+    const results = await Promise.all(drafts.map((d) => post(`/api/admissions/${d._id}/enrol`, w.adminA)));
+    assert.ok(results.every((r) => r.status === 201), JSON.stringify(results.map((r) => [r.status, r.body.message])));
+    const codes = results.map((r) => r.body.student.userId);
+    assert.equal(new Set(codes).size, 4);
+    const numbers = codes.map((c) => Number(c.match(/(\d+)$/)[1])).sort((a, b) => a - b);
+    assert.deepEqual(numbers, [numbers[0], numbers[0] + 1, numbers[0] + 2, numbers[0] + 3]);
+  });
+
   test("another organization can't read or change an application", async () => {
     assert.equal(await status(get(`/api/admissions/${application._id}`, w.adminB)), 404);
     assert.equal((await ok(get("/api/admissions", w.adminB))).total, 0);

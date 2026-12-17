@@ -16,6 +16,13 @@ const admissionSchema = new mongoose.Schema(
     courseId: { type: ObjectId, ref: "Course", required: true },
     // Optional: a student can join a course before a batch is arranged.
     batchId: { type: ObjectId, ref: "Batch", default: null },
+    // Fees agreed at admission, in paise. Enrolling bills them as one invoice and records the amount paid
+    // as its first receipt (invoiceId); after that the invoice is the record, changed in Fees.
+    totalFeeMinor: { type: Number, default: 0, min: 0 },
+    paidAtAdmissionMinor: { type: Number, default: 0, min: 0 },
+    paymentMethod: { type: String, default: "cash" },
+    feeDueDate: { type: String, default: "" },
+    invoiceId: { type: ObjectId, ref: "FeeInvoice", default: null },
     status: { type: String, enum: ["applied", "approved", "rejected", "enrolled"], default: "applied" },
     notes: { type: String, default: "", maxlength: 2000 },
     studentId: { type: ObjectId, ref: "User" },

@@ -17,6 +17,7 @@ const { balanceFor, yearLeavesFilter } = require("../utils/leaveBalance");
 const { requireAcademy } = require("../utils/academy/access");
 const { academyOverview } = require("../utils/academy/overview");
 const { teachingSummary } = require("../utils/academy/teaching");
+const { effectiveTimes } = require("../utils/memberShift");
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -254,6 +255,8 @@ router.get("/personal", asyncHandler(async (req, res) => {
   const lastSession = sessions.length > 0 ? sessions[sessions.length - 1] : null;
   const hasActiveSession = !!(lastSession?.checkIn && !lastSession?.checkOut);
   const policy = todayRecord?.policyId || null;
+  // The member's own shift times where set, else the session's.
+  const times = policy ? effectiveTimes(policy, req.user) : null;
 
   return res.json({
     todayStatus: todayRecord?.status || "not_marked",
@@ -263,9 +266,9 @@ router.get("/personal", asyncHandler(async (req, res) => {
     todaySessions: sessions.map((s) => ({ checkIn: s.checkIn, checkOut: s.checkOut || null, checkInSource: s.checkInSource || null, checkOutSource: s.checkOutSource || null })),
     todayWorkedMinutes: workedMinutes(sessions, new Date()),
     todaySource: todayRecord?.source || null,
-    todayPolicy: policy ? { name: policy.name, startTime: policy.startTime, endTime: policy.endTime } : null,
+    todayPolicy: policy ? { name: policy.name, startTime: times.startTime, endTime: times.endTime } : null,
     // Left before the session's end time, by the last check-out of the day.
-    todayEarlyDeparture: !!(todayRecord && !hasActiveSession && todayRecord.checkOutTime && policy?.endTime && todayRecord.checkOutTime < policy.endTime),
+    todayEarlyDeparture: !!(todayRecord && !hasActiveSession && todayRecord.checkOutTime && times?.endTime && todayRecord.checkOutTime < times.endTime),
     periodStats: {
       present: periodRecords.filter((r) => r.status === "present").length,
       absent: periodRecords.filter((r) => r.status === "absent").length,

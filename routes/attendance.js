@@ -346,7 +346,7 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
     }
   }
 
-  const members = (await User.find(memberQuery).select("firstName lastName username role access toolAccess revokedAccess").sort({ firstName: 1 }).lean())
+  const members = (await User.find(memberQuery).select("firstName lastName username role access toolAccess revokedAccess shift").sort({ firstName: 1 }).lean())
     .filter(takesAttendance);
 
   const attendanceFilter = { organizationId, date: today, userId: { $in: members.map((m) => m._id) } };
@@ -356,7 +356,8 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
 
   const list = members.map((m) => {
     const att = attendanceMap.get(m._id.toString());
-    const beforeStart = firstPolicy?.startTime && currentTime < firstPolicy.startTime;
+    const start = m.shift?.startTime || firstPolicy?.startTime;
+    const beforeStart = start && currentTime < start;
     return {
       _id: m._id,
       firstName: m.firstName,

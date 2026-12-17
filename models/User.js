@@ -53,6 +53,16 @@ const userSchema = new mongoose.Schema(
     // A student's course as the academy writes it (e.g. from the student import); batches link real courses.
     course: { type: String, trim: true, default: "" },
     employmentType: { type: String, default: "" },
+    // The member's own shift; an empty timing follows their attendance session (utils/memberShift.js).
+    shift: {
+      kind: { type: String, default: "" },
+      startTime: { type: String, default: "" },
+      endTime: { type: String, default: "" },
+      lateThreshold: { type: String, default: "" },
+      attendanceCutoffTime: { type: String, default: "" },
+      autoApprovalTime: { type: String, default: "" },
+      autoAbsentTime: { type: String, default: "" },
+    },
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: "Organization" },
     departmentId: { type: mongoose.Schema.Types.ObjectId, ref: "Department" },
     managerId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },

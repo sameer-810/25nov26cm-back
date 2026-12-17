@@ -6,6 +6,7 @@ const Organization = require("../models/Organization");
 const Leave = require("../models/Leave");
 const User = require("../models/User");
 const { partsInZone } = require("../utils/dates");
+const { effectiveTimes } = require("../utils/memberShift");
 
 // Date and wall-clock time in the policy's own time zone (UTC when unset).
 function getTimeInTimezone(tz) {
@@ -29,13 +30,16 @@ async function runAutoAbsent() {
 
     for (const policy of policies) {
       const { dateStr: today, timeStr: currentTime } = getTimeInTimezone(policy.timezone);
-      if (!policy.attendanceCutoffTime || currentTime < policy.attendanceCutoffTime) continue;
 
       const memberQuery = { organizationId: policy.organizationId, isActive: true, role: { $in: ["student", "employee"] } };
       if (policy.assignedMembers && policy.assignedMembers.length > 0) {
         memberQuery._id = { $in: policy.assignedMembers };
       }
-      const members = await User.find(memberQuery).select("_id");
+      // Each member's own auto-absent time, else their own cut-off, else the session's cut-off.
+      const members = (await User.find(memberQuery).select("_id shift").lean()).filter((m) => {
+        const at = effectiveTimes(policy, m).autoAbsentTime;
+        return at && currentTime >= at;
+      });
       if (members.length === 0) continue;
       const memberIds = members.map((m) => m._id);
 
@@ -90,9 +94,6 @@ async function runAutoApprove() {
 
     for (const policy of policies) {
       const { dateStr: today, timeStr: currentTime } = getTimeInTimezone(policy.timezone);
-      const approvalTime = policy.autoApprovalTime;
-      if (!approvalTime || currentTime < approvalTime) continue;
-
       const waiting = await Attendance.find({
         organizationId: policy.organizationId,
         policyId: policy._id,
@@ -102,8 +103,14 @@ async function runAutoApprove() {
       if (waiting.length === 0) continue;
 
       // A Member account's request is never approved by the clock: only the org admin decides it.
-      const memberIds = new Set((await User.find({ _id: { $in: waiting.map((r) => r.userId) }, role: "member" }).distinct("_id")).map(String));
-      const pending = waiting.filter((r) => !memberIds.has(String(r.userId)));
+      // Everyone else is approved at their own auto-approval time, else the session's.
+      const people = new Map((await User.find({ _id: { $in: waiting.map((r) => r.userId) } }).select("role shift").lean()).map((u) => [String(u._id), u]));
+      const pending = waiting.filter((r) => {
+        const person = people.get(String(r.userId));
+        if (person?.role === "member") return false;
+        const at = effectiveTimes(policy, person).autoApprovalTime;
+        return at && currentTime >= at;
+      });
       if (pending.length === 0) continue;
 
       // Only records still pending are changed, so a concurrent manual decision wins.

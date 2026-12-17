@@ -14,6 +14,7 @@ const {
   generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable, STUDENTS_VIA_ADMISSIONS,
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 } = require("../utils/members");
+const { readShift } = require("../utils/memberShift");
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
 const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
@@ -275,6 +276,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
     if (update.biometricId !== (target.biometricId || "")) await assertBiometricIdAvailable(update.biometricId, targetOrgId, target._id);
   }
   if (req.body.position !== undefined) update.position = text(req.body.position);
+  if (req.body.shift !== undefined) update.shift = readShift(req.body.shift);
   Object.assign(update, profileUpdate(req.body));
 
   if (req.body.roleId !== undefined || (req.body.role !== undefined && req.body.role !== target.role)) {
@@ -375,6 +377,8 @@ router.put("/:id", asyncHandler(async (req, res) => {
   // Profile history: which details changed, never their values (Activity Logs).
   const PROFILE_KEYS = ["firstName", "lastName", "email", "phone", "studentWhatsapp", "parentWhatsapp", "education", "location", "position", "biometricId", "departmentId", "managerId", ...Object.keys(PROFILE_FIELDS)];
   const profileChanged = PROFILE_KEYS.filter((k) => update[k] !== undefined && String(update[k] ?? "") !== String(target[k] ?? ""));
+  const before = target.toObject().shift || {};
+  if (update.shift && Object.keys(update.shift).some((k) => update.shift[k] !== (before[k] || ""))) profileChanged.push("shift");
   Object.assign(target, update);
   if (hasPassword) {
     target.password = String(req.body.password);

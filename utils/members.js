@@ -12,6 +12,7 @@ const { MEMBER_FEATURES } = require("./toolAccess");
 const { PERMISSIONS, defaultAccess, cleanAccess, offeredTo } = require("./permissions");
 const { accessFor, cleanRoleIds, cleanOverrides } = require("./roleAccess");
 const { nextMemberCode } = require("./memberCodes");
+const { readShift } = require("./memberShift");
 const { findAcrossDatabases } = require("./tenancy");
 const { requeueBiometricId } = require("./biometricPunches");
 
@@ -151,6 +152,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
   assertEducation(resolved.role, education);
   const departmentId = await assertDepartment(input.departmentId, targetOrgId);
   const managerId = await assertOrgMember(input.managerId, targetOrgId, "managerId");
+  const shift = readShift(input.shift);
 
   if (password !== undefined && password !== "") {
     const errors = await validatePassword(String(password), targetOrgId);
@@ -193,6 +195,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
     ...(managerId ? { managerId } : {}),
     ...(assignedTeacher ? { assignedTeacher } : {}),
     ...(input.position ? { position: text(input.position) } : {}),
+    ...(shift ? { shift } : {}),
     mustChangePassword: input.mustChangePassword !== undefined ? Boolean(input.mustChangePassword) : true,
   });
   await user.save({ session });

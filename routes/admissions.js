@@ -8,6 +8,12 @@ const Course = require("../models/Course");
 const Batch = require("../models/Batch");
 const User = require("../models/User");
 const StudentAssignment = require("../models/StudentAssignment");
+const FeeInvoice = require("../models/FeeInvoice");
+const FeePayment = require("../models/FeePayment");
+const { nextInvoiceKey } = require("../utils/academy/fees");
+const { getOrgToday } = require("../utils/orgTime");
+const { isValidDateString } = require("../utils/dates");
+const { logActivity } = require("../utils/activityLogger");
 const { authMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, isValidEmail, normalizeEmail, httpError } = require("../utils/identity");
@@ -16,7 +22,7 @@ const { teamMemberIds } = require("../utils/team");
 const { markAdmittedFromEnquiry } = require("../utils/referrals");
 const { createMember, assertEmailAvailable } = require("../utils/members");
 const { escapeRegex } = require("../utils/mcq/scope");
-const { requireAcademy, allowRoles, personName, optionalText, requiredText, pageOf } = require("../utils/academy/access");
+const { requireAcademy, allowRoles, personName, optionalText, requiredText, pageOf, oneOf } = require("../utils/academy/access");
 
 const router = express.Router();
 const STATUSES = Admission.schema.path("status").enumValues;
@@ -59,6 +65,27 @@ async function assertPlacement(courseId, batchId, organizationId) {
   return { courseId: course, batchId: batch || null };
 }
 
+// Fees agreed at admission, in paise: what's paid now can't be more than the total.
+function feeTerms(body) {
+  const paise = (value, label) => {
+    if (value === undefined || value === null || value === "") return 0;
+    const amount = Number(value);
+    if (!Number.isSafeInteger(amount) || amount < 0 || amount > 1e12) throw httpError(400, `${label} must be a whole number of paise, 0 or more`);
+    return amount;
+  };
+  const totalFeeMinor = paise(body.totalFeeMinor, "Total fees");
+  const paidAtAdmissionMinor = paise(body.paidAtAdmissionMinor, "Amount paid");
+  if (paidAtAdmissionMinor > totalFeeMinor) throw httpError(400, "The amount paid can't be more than the total fees");
+  const feeDueDate = body.feeDueDate ? String(body.feeDueDate) : "";
+  if (feeDueDate && !isValidDateString(feeDueDate)) throw httpError(400, "Balance due date must be a valid YYYY-MM-DD date");
+  return {
+    totalFeeMinor,
+    paidAtAdmissionMinor,
+    paymentMethod: paidAtAdmissionMinor ? oneOf(body.paymentMethod || "cash", FeePayment.METHODS, "payment method") : "cash",
+    feeDueDate,
+  };
+}
+
 function details(body) {
   const email = normalizeEmail(body.email);
   if (!isValidEmail(email)) throw httpError(400, "A valid email address is required");
@@ -71,6 +98,7 @@ function details(body) {
     // Every admission becomes a student, and students must have Current Education.
     education: requiredText(body.education, "Current Education", 120),
     notes: optionalText(body.notes, "Notes", 2000),
+    ...feeTerms(body),
   };
 }
 
@@ -106,15 +134,22 @@ router.post("/", asyncHandler(async (req, res) => {
     if (err.code === 11000) throw httpError(409, "This enquiry already has an application");
     throw err;
   });
+  await logActivity(_id, organizationId, "admission_created", `${fields.firstName} ${fields.lastName}`, req.ip);
   res.status(201).json(await admission.populate(POPULATE));
 }));
 
+// Details and fees can be corrected until the student is enrolled, by whoever may see the application:
+// the admin, or staff with the Admissions switch within their own scope (see scope()).
 router.put("/:id", asyncHandler(async (req, res) => {
   const admission = await loadAdmission(req);
   if (!["applied", "approved"].includes(admission.status)) throw httpError(409, "A rejected or enrolled application can't be edited");
   const placement = await assertPlacement(req.body.courseId, req.body.batchId, req.user.organizationId);
-  Object.assign(admission, details(req.body), placement);
+  const next = { ...details(req.body), ...placement };
+  const changed = Object.keys(next).filter((k) => String(next[k] ?? "") !== String(admission[k] ?? ""));
+  Object.assign(admission, next);
   await admission.save();
+  // Which details changed, never their values (Activity Logs).
+  if (changed.length) await logActivity(req.user._id, req.user.organizationId, "admission_updated", `${admission.firstName} ${admission.lastName}: ${changed.join(", ")}`.slice(0, 500), req.ip);
   res.json(await admission.populate(POPULATE));
 }));
 
@@ -144,6 +179,7 @@ async function usernameFor(email) {
 router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
   const { organizationId, role } = req.user;
   const { _id: id } = await loadAdmission(req);
+  const today = await getOrgToday(organizationId);
   let enrolledIn;
   const session = await currentConnection().startSession();
   let result;
@@ -183,10 +219,31 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
         await User.updateOne({ _id: user._id }, { $addToSet: { courseIds: admission.courseId } }, { session });
         await StudentAssignment.create([{ organizationId, studentId: user._id, kind: "course_added", courseId: admission.courseId, byUserId: req.user._id }], { session });
       }
+      // The admission fees become the student's invoice, and what was paid its first receipt. Inside
+      // the transaction that claims the application, so they are billed once or not at all.
+      if (admission.totalFeeMinor > 0) {
+        const course = await Course.findById(admission.courseId).select("title").session(session).lean();
+        const invoiceKey = await nextInvoiceKey(organizationId);
+        const paid = admission.paidAtAdmissionMinor || 0;
+        const [invoice] = await FeeInvoice.create([{
+          organizationId, invoiceKey, studentId: user._id, studentName: personName(user),
+          title: `Admission fees${course ? ` - ${course.title}` : ""}`.slice(0, 150),
+          amountMinor: admission.totalFeeMinor, paidMinor: paid, receiptCount: paid ? 1 : 0,
+          dueDate: admission.feeDueDate || today, createdBy: req.user._id,
+        }], { session });
+        if (paid) {
+          await FeePayment.create([{
+            organizationId, invoiceId: invoice._id, studentId: user._id, receiptKey: `${invoiceKey}-R1`,
+            amountMinor: paid, date: today, method: admission.paymentMethod || "cash", notes: "Paid at admission", recordedBy: req.user._id,
+          }], { session });
+        }
+        admission.invoiceId = invoice._id;
+        await admission.save({ session });
+      }
       if (admission.enquiryId) {
         await Enquiry.updateOne({ _id: admission.enquiryId, organizationId }, { status: "completed" }, { session });
       }
-      result = { admission, student: { _id: user._id, username, name: personName(user) }, tempPassword };
+      result = { admission, student: { _id: user._id, username, userId: user.userId, name: personName(user) }, tempPassword };
       enrolledIn = batch;
     });
   } finally {
@@ -194,6 +251,7 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
   }
   // After the transaction: the history and any lectures already scheduled for the batch.
   if (enrolledIn) await recordBatchChange(enrolledIn, [result.student._id], [], req.user._id);
+  if (result) await logActivity(req.user._id, organizationId, "admission_enrolled", `${result.student.name} (${result.student.username})`, req.ip);
   // A referred friend: the referral is now admitted and points at the new student.
   if (result) await markAdmittedFromEnquiry({ organizationId, enquiryId: result.admission.enquiryId, studentId: result.student._id, actor: req.user, ip: req.ip });
 

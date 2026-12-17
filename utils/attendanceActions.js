@@ -9,6 +9,7 @@ const User = require("../models/User");
 const { createNotification, notifyMultiple } = require("./notifier");
 const { partsInZone, time12 } = require("./dates");
 const { isObjectId, httpError } = require("./identity");
+const { effectiveTimes } = require("./memberShift");
 
 // Calendar date and wall-clock time in the policy's time zone. Every attendance
 // date in the system is derived this way, never from UTC or server time.
@@ -38,10 +39,12 @@ function assertAttendanceEnabled(policies) {
 }
 
 // An employee's check-in waits for their manager; a Member account's waits for the org admin.
-function initialStatus(role, org, policy, currentTime) {
+function initialStatus(role, org, policy, currentTime, user) {
   if (role === "employee" || role === "member") return "pending";
   if (role === "student" && org?.isManualAttendanceApproval) return "pending";
-  if (policy && currentTime > policy.lateThreshold) return "late";
+  // Late by the member's own late marking time when they have one, else their session's.
+  const lateAfter = effectiveTimes(policy, user).lateThreshold;
+  if (lateAfter && currentTime > lateAfter) return "late";
   return "present";
 }
 
@@ -88,7 +91,7 @@ async function checkIn({ user, policies, org, policyId, at = new Date(), source,
     return { record: existing, created: false };
   }
 
-  const status = initialStatus(role, org, matchedPolicy, currentTime);
+  const status = initialStatus(role, org, matchedPolicy, currentTime, user);
   const record = await Attendance.create({
     userId,
     organizationId: orgId,
