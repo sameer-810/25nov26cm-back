@@ -183,3 +183,24 @@ describe("course filter", () => {
     assert.equal((await ok(directory(w.adminB, `?courseId=${fullStack._id}`))).students.length, 0);
   });
 });
+
+describe("filters and sorting by User ID and username", () => {
+  test("User ID and username filter on their own, and the list sorts ascending or descending", async () => {
+    const all = (await ok(directory(w.adminA))).students;
+    assert.ok(all.length >= 2);
+    const target = all.find((s) => s.username);
+    const byName = (await ok(directory(w.adminA, `?username=${encodeURIComponent(target.username.toUpperCase())}`))).students;
+    assert.ok(byName.some((s) => s._id === target._id), "username matches regardless of case");
+    assert.ok(byName.every((s) => s.username.toLowerCase().includes(target.username.toLowerCase())));
+    assert.equal((await ok(directory(w.adminA, "?userId=no-such-id-zzz"))).students.length, 0);
+    for (const sort of ["name", "userId", "username"]) {
+      const asc = (await ok(directory(w.adminA, `?sort=${sort}&order=asc`))).students.map((s) => s._id);
+      const desc = (await ok(directory(w.adminA, `?sort=${sort}&order=desc`))).students.map((s) => s._id);
+      assert.deepEqual(asc.slice().reverse().sort().join(), desc.slice().sort().join(), `${sort}: same people`);
+      if (sort === "username") {
+        const names = (await ok(directory(w.adminA, "?sort=username&order=desc"))).students.map((s) => s.username.toLowerCase());
+        assert.deepEqual(names, names.slice().sort().reverse());
+      }
+    }
+  });
+});

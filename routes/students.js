@@ -84,6 +84,11 @@ router.get("/", asyncHandler(async (req, res) => {
     const re = new RegExp(escapeRegex(q), "i");
     and.push({ $or: [{ firstName: re }, { lastName: re }, { username: re }, { userId: re }] });
   }
+  // Exact columns have their own filters: User ID and Username, each a partial, case-insensitive match.
+  for (const field of ["userId", "username"]) {
+    const value = String(req.query[field] || "").trim().slice(0, 100);
+    if (value) and.push({ [field]: new RegExp(escapeRegex(value), "i") });
+  }
   const batchId = idParam(req.query.batchId, "batch");
   if (batchId) and.push({ _id: { $in: await Batch.find({ _id: batchId, organizationId }).distinct("students") } });
   const { titles, coursesOf } = await courseLookup(organizationId);
@@ -105,11 +110,16 @@ router.get("/", asyncHandler(async (req, res) => {
   }
 
   const filter = { $and: and };
+  // sort=name|userId|username, order=asc|desc. IDs like ak9 and ak10 sort by their number, and ties by name.
+  const direction = req.query.order === "desc" ? -1 : 1;
+  const sortField = { userId: "userId", username: "username" }[req.query.sort];
+  const order = sortField ? { [sortField]: direction, firstName: 1, lastName: 1 } : { firstName: direction, lastName: direction };
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
   const [total, students] = await Promise.all([
     User.countDocuments(filter),
     User.find(filter).select("firstName lastName username userId isActive course courseIds assignedTeacher certificate")
-      .populate("assignedTeacher", "firstName lastName").sort({ firstName: 1, lastName: 1 })
+      .populate("assignedTeacher", "firstName lastName").sort(order)
+      .collation({ locale: "en", numericOrdering: true, strength: 2 })
       .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).lean(),
   ]);
   const batches = await Batch.find({ organizationId, isActive: true, students: { $in: students.map((s) => s._id) } })
