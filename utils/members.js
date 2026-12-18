@@ -9,7 +9,7 @@ const { normalizeEmail, isValidEmail, isObjectId, httpError } = require("./ident
 const { normalizeBiometricId } = require("./fkweb");
 const Organization = require("../models/Organization");
 const { MEMBER_FEATURES } = require("./toolAccess");
-const { PERMISSIONS, defaultAccess, cleanAccess, offeredTo } = require("./permissions");
+const { PERMISSIONS, defaultsFor, cleanAccess, offeredTo } = require("./permissions");
 const { accessFor, cleanRoleIds, cleanOverrides, assertCoreRoles } = require("./roleAccess");
 const { nextMemberCode } = require("./memberCodes");
 const { readShift } = require("./memberShift");
@@ -91,11 +91,12 @@ async function assertBiometricIdAvailable(id, organizationId, exceptUserId) {
 
 // Only an admin chooses switches. Without a choice the role's defaults apply; an older client may
 // still send the member checkboxes (memberAccess), which add to them.
-function accessForNewMember(actorRole, role, orgType, input) {
+function accessForNewMember(actorRole, role, org, input) {
+  const orgType = org?.type;
   if (role === "org_admin") return [];
   const admin = ["superadmin", "org_admin"].includes(actorRole);
   if (admin && input.access !== undefined) return cleanAccess(input.access, role, orgType);
-  const access = new Set(defaultAccess(role, orgType));
+  const access = new Set(defaultsFor(role, org));
   if (admin) for (const f of MEMBER_FEATURES) if (input.memberAccess?.[f] === true) access.add(f);
   return [...access].filter((key) => offeredTo(PERMISSIONS.find((p) => p.key === key), role, orgType));
 }
@@ -109,10 +110,10 @@ async function newMemberAccess(actorRole, targetOrgId, resolved, org, input) {
   const subject = { role: resolved.role, roleId: resolved.roleId, organizationId: targetOrgId };
   let options;
   if (admin && input.permissionOverrides !== undefined) options = { overrides: cleanOverrides(input.permissionOverrides, resolved.role, org?.type) };
-  else if (admin && input.access !== undefined) options = { desired: accessForNewMember(actorRole, resolved.role, org?.type, input) };
+  else if (admin && input.access !== undefined) options = { desired: accessForNewMember(actorRole, resolved.role, org, input) };
   else {
-    const defaults = new Set(defaultAccess(resolved.role, org?.type));
-    const extras = accessForNewMember(actorRole, resolved.role, org?.type, input).filter((key) => !defaults.has(key));
+    const defaults = new Set(defaultsFor(resolved.role, org));
+    const extras = accessForNewMember(actorRole, resolved.role, org, input).filter((key) => !defaults.has(key));
     options = { overrides: { allow: extras, deny: [] } };
   }
   const state = await accessFor(subject, org, { roleIds, ...options });
@@ -149,7 +150,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
 
   const resolved = await resolveRole({ actorRole, targetOrgId, role, roleId });
   if (resolved.role === "student" && !asStudent) throw httpError(400, STUDENTS_VIA_ADMISSIONS);
-  const org = await Organization.findById(targetOrgId).select("type features").lean();
+  const org = await Organization.findById(targetOrgId).select("type features rolePermissions").lean();
   const { access, permissionOverrides, roleIds } = await newMemberAccess(actorRole, targetOrgId, resolved, org, input);
   const education = text(input.education);
   assertEducation(resolved.role, education);

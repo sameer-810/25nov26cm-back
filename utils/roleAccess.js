@@ -14,7 +14,7 @@
 const Role = require("../models/Role");
 const User = require("../models/User");
 const Organization = require("../models/Organization");
-const { PERMISSIONS, KEYS, RETIRED, offeredTo, defaultAccess, effectiveAccess, grantable } = require("./permissions");
+const { PERMISSIONS, KEYS, RETIRED, offeredTo, defaultsFor, effectiveAccess, grantable } = require("./permissions");
 const { httpError, isObjectId } = require("./identity");
 const { CORE_ROLES } = require("./roles");
 
@@ -75,7 +75,7 @@ async function roleGrants(organizationId, roleIds) {
 // Defaults and role grants count only where the organization offers them right now.
 function baseAccess(role, org, grants) {
   const offered = grantable(role, org);
-  return ordered([...defaultAccess(role, org?.type), ...grants].filter((k) => offered.has(k)));
+  return ordered([...defaultsFor(role, org), ...grants].filter((k) => offered.has(k)));
 }
 
 function resolveAccess(role, org, grants, overrides) {
@@ -120,7 +120,7 @@ function savedOverrides(user, org) {
   return overridesFrom(effectiveAccess(user, org?.type), baseAccess(user.role, org, []));
 }
 
-const loadOrg = (organizationId) => Organization.findById(organizationId).select("type features").lean();
+const loadOrg = (organizationId) => Organization.findById(organizationId).select("type features rolePermissions").lean();
 
 // The fields to store for a person after a change. Pass at most one of:
 //   desired   - the full switch list an admin picked (older clients, the switches page)
@@ -142,6 +142,20 @@ async function accessFor(user, org, { roleIds, desired, overrides, reset } = {})
 // ponytail: one role query per holder; preload the organization's roles if orgs reach thousands of holders.
 async function refreshRoleHolders(organizationId, roleId) {
   const holders = await User.find({ organizationId, $or: [{ roleIds: roleId }, { roleId }] })
+    .select("role roleId roleIds organizationId access toolAccess revokedAccess permissionOverrides").lean();
+  if (!holders.length) return 0;
+  const org = await loadOrg(organizationId);
+  for (const user of holders) {
+    const { access, permissionOverrides } = await accessFor(user, org);
+    await User.updateOne({ _id: user._id, organizationId }, { $set: { access, permissionOverrides } });
+  }
+  return holders.length;
+}
+
+// After Manager's or Employee's permissions are edited: recalculate everyone whose main role it is.
+// Each person's own exceptions stay as they are.
+async function refreshSystemRoleHolders(organizationId, role) {
+  const holders = await User.find({ organizationId, role })
     .select("role roleId roleIds organizationId access toolAccess revokedAccess permissionOverrides").lean();
   if (!holders.length) return 0;
   const org = await loadOrg(organizationId);
@@ -189,5 +203,5 @@ async function applyActiveRole(user, role) {
 module.exports = {
   EXTRA_ROLE_CHOICES, heldRoles, mainRoleOf, cleanExtraRoles, applyActiveRole,
   assertCoreRoles, cleanRolePermissions, cleanRoleIds, cleanOverrides, assignedRoleIds, roleGrants,
-  baseAccess, resolveAccess, overridesFrom, accessFor, refreshRoleHolders, loadOrg, MAX_ROLES_PER_USER,
+  baseAccess, resolveAccess, overridesFrom, accessFor, refreshRoleHolders, refreshSystemRoleHolders, loadOrg, MAX_ROLES_PER_USER,
 };

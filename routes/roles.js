@@ -9,8 +9,8 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { isReservedRoleName, canManageRole, CORE_ROLES } = require("../utils/roles");
 const User = require("../models/User");
 const { isObjectId, httpError } = require("../utils/identity");
-const { PERMISSIONS, defaultAccess, offeredTo } = require("../utils/permissions");
-const { cleanRolePermissions, refreshRoleHolders, assertCoreRoles } = require("../utils/roleAccess");
+const { PERMISSIONS, defaultsFor, offeredTo, EDITABLE_ROLES } = require("../utils/permissions");
+const { cleanRolePermissions, refreshRoleHolders, refreshSystemRoleHolders, assertCoreRoles } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 
 // Academies have office staff too: employees can be given Batches, Syllabus and the other academy switches.
@@ -31,15 +31,16 @@ router.use(authMiddleware);
 // What a role starts with, from the same list the Create Member form uses (utils/permissions.js).
 // Org admins have every permission their organization type offers. Each person's switches can
 // still be changed on Edit Member.
-function roleDefaults(role, orgType) {
+function roleDefaults(role, org) {
+  const orgType = org?.type;
   const fits = (p) => !p.isModule && (!p.academyOnly || orgType === "academy") && (!p.companyOnly || orgType === "company");
-  const keys = role === "org_admin" ? null : new Set(defaultAccess(role, orgType));
+  const keys = role === "org_admin" ? null : new Set(defaultsFor(role, org));
   return PERMISSIONS.filter((p) => fits(p) && (!keys || keys.has(p.key)))
     .map((p) => ({ _id: p.key, resource: p.section || p.group, action: p.label, description: p.hint }));
 }
 
 router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (req, res) => {
-  const org = await Organization.findById(req.user.organizationId).select("organizationType type coreRolesOnly");
+  const org = await Organization.findById(req.user.organizationId).select("organizationType type coreRolesOnly rolePermissions");
   const orgType = org?.organizationType || "academy";
 
   const offered =
@@ -52,7 +53,9 @@ router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (r
     roleName: name,
     description: SYSTEM_ROLE_META[name] || name,
     isSystem: true,
-    permissions: roleDefaults(name, org?.type),
+    permissions: roleDefaults(name, org),
+    // Manager and Employee can have their permissions edited; permissionKeys is what the editor starts from.
+    ...(EDITABLE_ROLES.includes(name) ? { editable: true, edited: Array.isArray(org?.rolePermissions?.[name]), permissionKeys: roleDefaults(name, org).map((p) => p._id) } : {}),
     createdAt: new Date().toISOString(),
   }));
 
@@ -73,7 +76,7 @@ router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (r
   // works as one) plus its own permissions. permissionKeys is the role's own list, for the builder.
   const byKey = new Map(PERMISSIONS.map((p) => [p.key, p]));
   const customRoles = dbRoles.map((role) => {
-    const base = role.baseRole ? roleDefaults(role.baseRole, org?.type) : [];
+    const base = role.baseRole ? roleDefaults(role.baseRole, org) : [];
     const own = (role.permissions || []).filter((k) => byKey.has(k) && !byKey.get(k).isModule && !base.some((b) => b._id === k))
       .map((k) => ({ _id: k, resource: byKey.get(k).section || byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint }));
     return { ...role, permissionKeys: role.permissions || [], permissions: [...base, ...own], userCount: holders.get(String(role._id)) || 0, assignable: !org?.coreRolesOnly };
@@ -164,6 +167,24 @@ router.post("/", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) =
   }
   await logActivity(req.user._id, organizationId, "role_created", `${roleName}: ${permissions.join(", ") || "no permissions"}`.slice(0, 500), req.ip);
   res.status(201).json(await withPermissions(role));
+}));
+
+// Edits what Manager or Employee start with in this organization. { permissions: [keys] } sets the
+// list, { reset: true } goes back to the built-in defaults. Everyone with that main role is updated
+// at once; their own exceptions stay. The old list goes in the log so it can be put back.
+router.put("/system/:name", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  const name = req.params.name;
+  if (!EDITABLE_ROLES.includes(name)) return res.status(403).json({ message: "This role's permissions can't be edited" });
+  const { organizationId } = req.user;
+  const org = await Organization.findById(organizationId).select("type rolePermissions").lean();
+  const before = defaultsFor(name, org);
+  const next = req.body.reset === true ? undefined : cleanRolePermissions(req.body.permissions);
+  await Organization.updateOne({ _id: organizationId }, next ? { $set: { [`rolePermissions.${name}`]: next } } : { $unset: { [`rolePermissions.${name}`]: 1 } });
+  const refreshed = await refreshSystemRoleHolders(organizationId, name);
+  const after = defaultsFor(name, { ...org, rolePermissions: { ...org?.rolePermissions, [name]: next } });
+  const change = [...after.filter((k) => !before.includes(k)).map((k) => `${k}=on`), ...before.filter((k) => !after.includes(k)).map((k) => `${k}=off`)].join(", ");
+  await logActivity(req.user._id, organizationId, "role_updated", `${name}${next ? "" : " (reset to defaults)"}${change ? `: ${change}` : ""} (${refreshed} member(s) updated)`.slice(0, 500), req.ip);
+  res.json({ roleName: name, edited: !!next, updated: refreshed });
 }));
 
 router.put("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {

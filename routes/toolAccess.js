@@ -6,7 +6,7 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { httpError, isObjectId } = require("../utils/identity");
 const { isSystemRole, holdsRole } = require("../utils/roles");
 const { ALL_TOOLS } = require("../utils/toolAccess");
-const { KEYS, defaultAccess, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable } = require("../utils/permissions");
+const { KEYS, defaultsFor, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable } = require("../utils/permissions");
 const { logActivity } = require("../utils/activityLogger");
 const { accessFor } = require("../utils/roleAccess");
 
@@ -29,7 +29,7 @@ async function targetOrg(req) {
   return id;
 }
 
-const loadOrg = (organizationId) => Organization.findById(organizationId).select("type features").lean();
+const loadOrg = (organizationId) => Organization.findById(organizationId).select("type features rolePermissions").lean();
 
 const members = async (organizationId) => {
   const people = await User.find({ organizationId, isActive: true, role: { $ne: "org_admin" } })
@@ -46,7 +46,7 @@ router.get("/catalog", asyncHandler(async (req, res) => {
   const org = await loadOrg(await targetOrg(req));
   const permissions = catalog(role, org);
   const offered = grantable(role, org);
-  res.json({ permissions, defaults: defaultAccess(role, org?.type).filter((key) => offered.has(key)) });
+  res.json({ permissions, defaults: defaultsFor(role, org).filter((key) => offered.has(key)) });
 }));
 
 router.get("/", asyncHandler(async (req, res) => {

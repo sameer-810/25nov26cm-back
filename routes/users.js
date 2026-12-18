@@ -331,7 +331,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
   if (permissionFields.length && !["superadmin", "org_admin"].includes(actorRole)) return res.status(403).json({ message: "Only an admin can change permissions" });
   if (finalRole === "org_admin" && (req.body.access !== undefined || req.body.permissionOverrides !== undefined)) return res.status(400).json({ message: "Admins always have every permission" });
   if (permissionFields.length || roleSwitched) {
-    const org = await Organization.findById(targetOrgId).select("type features").lean();
+    const org = await Organization.findById(targetOrgId).select("type features rolePermissions").lean();
     const options = {};
     if (req.body.roleIds !== undefined) options.roleIds = await cleanRoleIds(targetOrgId, req.body.roleIds);
     if (req.body.access !== undefined) {

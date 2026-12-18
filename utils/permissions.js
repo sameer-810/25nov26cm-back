@@ -175,6 +175,16 @@ const permissionsOf = (user) => Object.fromEntries([...KEYS, ...ALWAYS].map((key
 // What the Create Member form starts with for a role.
 const defaultAccess = (role, orgType) => PERMISSIONS.filter((p) => offeredTo(p, role, orgType) && p.defaults.includes(role)).map((p) => p.key);
 
+// What a role starts with in one organization: the admin's edited list for Manager or Employee when
+// there is one (routes/roles.js), else the built-in defaults.
+const EDITABLE_ROLES = ["manager", "employee"];
+function defaultsFor(role, org) {
+  const edited = EDITABLE_ROLES.includes(role) ? org?.rolePermissions?.[role] : undefined;
+  if (!Array.isArray(edited)) return defaultAccess(role, org?.type);
+  const keys = new Set(edited);
+  return PERMISSIONS.filter((p) => keys.has(p.key) && offeredTo(p, role, org?.type)).map((p) => p.key);
+}
+
 // The person's ticked switches as a list, whether or not they have one stored yet.
 // For someone without a list this is the old rule, so their first save changes nothing.
 const effectiveAccess = (user, orgType) => {
@@ -261,7 +271,7 @@ function missingPermission(user, url) {
 }
 
 module.exports = {
-  RETIRED,
+  RETIRED, EDITABLE_ROLES, defaultsFor,
   PERMISSIONS, MODULES, MODULE_KEYS, KEYS, offeredTo, can, permissionsOf, permissionFor, missingPermission,
   defaultAccess, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable,
 };
