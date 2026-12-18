@@ -28,7 +28,8 @@ const MODULES = [
   { key: "workforce", label: "Attendance", hint: "Attendance, leave, time tracking and claims" },
   { key: "sales", label: "CRM", hint: "Leads and lead transfers" },
   { key: "academy", label: "Academy", hint: "MCQ, lectures, progress, fees and admissions" },
-  { key: "communication", label: "Communication", hint: "Chat with colleagues, and ticket work for Member accounts (raising tickets is always available)" },
+  // Everyone starts with it: it opens WhatsApp, and holds ticket work for Member accounts.
+  { key: "communication", label: "Communication", hint: "WhatsApp, and ticket work for Member accounts (raising tickets is always available)", defaults: [...EVERYONE, "member"], grant: [] },
   { key: "reports", label: "Reports", hint: "Reports and audit history" },
 ];
 const MODULE_LABEL = Object.fromEntries(MODULES.map((m) => [m.key, m.label]));
@@ -96,7 +97,6 @@ const CHILDREN = [
   { key: "referralRewards", module: "academy", label: "Referral Rewards", hint: "Record rewards for successful referrals (kept apart from fee payments)", feature: "admissions", academyOnly: true, defaults: [], grant: ["manager", "employee", "member"], requires: "referrals" },
   { key: "rewardApprove", module: "academy", label: "Approve Rewards", hint: "Approve or reject referral rewards", feature: "admissions", academyOnly: true, defaults: [], grant: ["manager", "employee", "member"], requires: "referralRewards" },
 
-  { key: "chat", module: "communication", label: "Chat", hint: "Messages with colleagues", feature: "chat", defaults: EVERYONE, grant: ["member"], paths: ["/api/chat"] },
   // Raising and following one's own tickets is always on (ALWAYS below). Staff work the tickets they are
   // assigned as part of their role; a Member account needs this before it can be assigned or work one.
   { key: "ticketWork", module: "communication", label: "Work Assigned Tickets", hint: "Be assigned tickets and work them: reply, change status and fields", defaults: [], grant: ["member"] },
@@ -152,6 +152,8 @@ function offeredTo(spec, role, orgType) {
 // Tickets are compulsory: every member of an organization can raise and follow their own. What each
 // person may see or work inside Tickets is decided by utils/tickets/access.js.
 const ALWAYS = new Set(["tickets"]);
+// Switches of removed features. Saved lists may still hold them; they are dropped, never refused.
+const RETIRED = new Set(["chat"]);
 
 function can(user, key) {
   if (!user) return false;
@@ -186,7 +188,7 @@ const effectiveAccess = (user, orgType) => {
 function cleanAccess(list, role, orgType) {
   if (!Array.isArray(list) || list.length > KEYS.length) throw httpError(400, "Access must be a list of switches");
   // A list saved before a switch was retired (e.g. "tickets") may still carry it; it means nothing now.
-  const out = [...new Set(list.map(String))].filter((key) => !ALWAYS.has(key));
+  const out = [...new Set(list.map(String))].filter((key) => !ALWAYS.has(key) && !RETIRED.has(key));
   for (const key of out) {
     const spec = BY_KEY.get(key);
     if (!spec || !offeredTo(spec, role, orgType)) throw httpError(400, `${spec?.label || key.slice(0, 40)} can't be given to this member`);
@@ -223,7 +225,8 @@ function applyChoices(user, orgType, choices) {
 function catalog(role, org) {
   const shown = PERMISSIONS.filter((p) => offeredTo(p, role, org?.type) && (!p.feature || org?.features?.[p.feature] !== false));
   const keys = new Set(shown.map((p) => p.key));
-  const usable = (m) => keys.has(m.key) && (m.key === "members" || PERMISSIONS.some((c) => c.module === m.key && keys.has(c.key)));
+  // Members and Communication open pages of their own (the directory, WhatsApp), so they need no switch inside.
+  const usable = (m) => keys.has(m.key) && (["members", "communication"].includes(m.key) || PERMISSIONS.some((c) => c.module === m.key && keys.has(c.key)));
   const roleHasAny = (m) => PERMISSIONS.some((p) => (p.key === m.key || p.module === m.key) && offeredTo(p, role, org?.type));
   const describe = ({ key, group, section, label, hint, requires, module, isModule, defaults }) => ({ key, group, section: section || null, label, hint, requires, module, isModule: !!isModule, byRole: defaults.includes(role) });
   return PERMISSIONS
@@ -238,7 +241,7 @@ function catalog(role, org) {
 // The keys that can actually be switched on for this role in this organization.
 const grantable = (role, org) => new Set(catalog(role, org).filter((p) => p.available).map((p) => p.key));
 
-// For the audit log: which switches went on and off, e.g. "chat=off, tickets=on".
+// For the audit log: which switches went on and off, e.g. "attendance=off, crm=on".
 function describeChange(before, after) {
   const was = new Set(before);
   const now = new Set(after);
@@ -258,6 +261,7 @@ function missingPermission(user, url) {
 }
 
 module.exports = {
+  RETIRED,
   PERMISSIONS, MODULES, MODULE_KEYS, KEYS, offeredTo, can, permissionsOf, permissionFor, missingPermission,
   defaultAccess, effectiveAccess, cleanAccess, applyChoices, describeChange, catalog, grantable,
 };

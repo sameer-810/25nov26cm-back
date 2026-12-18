@@ -22,7 +22,7 @@ const member = (token, username, memberAccess) =>
 
 // One call from each restricted area a member must never reach.
 // Tickets are not here: every account, a "member" included, can raise and follow its own tickets.
-const RESTRICTED = ["/api/attendance/my", "/api/leaves/my", "/api/users", "/api/enquiries", "/api/documents", "/api/chat/conversations", "/api/organizations/my"];
+const RESTRICTED = ["/api/attendance/my", "/api/leaves/my", "/api/users", "/api/enquiries", "/api/documents", "/api/organizations/my"];
 
 test("a member with no switches is allowed (Tickets are always on), and only an admin can create one", async () => {
   const none = await api.post("/api/users", { token: w.adminA, body: { username: `none${w.tag}`, firstName: "No", lastName: "Feature", email: `none${w.tag}@example.test`, role: "member", password: "Member#2026a" } });

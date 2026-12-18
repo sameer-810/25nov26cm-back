@@ -14,8 +14,9 @@
 const Role = require("../models/Role");
 const User = require("../models/User");
 const Organization = require("../models/Organization");
-const { PERMISSIONS, KEYS, offeredTo, defaultAccess, effectiveAccess, grantable } = require("./permissions");
+const { PERMISSIONS, KEYS, RETIRED, offeredTo, defaultAccess, effectiveAccess, grantable } = require("./permissions");
 const { httpError, isObjectId } = require("./identity");
+const { CORE_ROLES } = require("./roles");
 
 const BY_KEY = new Map(PERMISSIONS.map((p) => [p.key, p]));
 const MAX_ROLES_PER_USER = 20;
@@ -33,6 +34,7 @@ function cleanRolePermissions(list) {
   const out = new Set();
   for (const raw of list) {
     const key = String(raw);
+    if (RETIRED.has(key)) continue;
     if (!BY_KEY.has(key)) throw httpError(400, `Unknown permission: ${key.slice(0, 40)}`);
     for (let spec = BY_KEY.get(key); spec; spec = BY_KEY.get(spec.requires)) {
       out.add(spec.key);
@@ -45,11 +47,20 @@ function cleanRolePermissions(list) {
 // Every custom role a person holds: the multi-role list plus the older single role.
 const assignedRoleIds = (user) => [...new Set([...(user.roleIds || []), user.roleId].filter(Boolean).map(String))];
 
+// After the role cleanup an organization gives only Admin, Teacher and Student: no other system
+// role and no custom role. Removing roles (an empty list) is always allowed.
+async function assertCoreRoles(organizationId, roles, { custom = false } = {}) {
+  if (!custom && roles.every((r) => CORE_ROLES.includes(r))) return;
+  const org = await Organization.findById(organizationId).select("coreRolesOnly").lean();
+  if (org?.coreRolesOnly) throw httpError(400, "Only Admin, Teacher and Student can be assigned in this organization");
+}
+
 async function cleanRoleIds(organizationId, list) {
   if (!Array.isArray(list) || list.length > MAX_ROLES_PER_USER) throw httpError(400, `roleIds must be a list of at most ${MAX_ROLES_PER_USER} roles`);
   const ids = [...new Set(list.map(String))];
   if (ids.some((id) => !isObjectId(id))) throw httpError(400, "Invalid role");
   if (!ids.length) return [];
+  await assertCoreRoles(organizationId, [], { custom: true });
   const found = await Role.countDocuments({ _id: { $in: ids }, organizationId, isActive: true, isSystem: { $ne: true } });
   if (found !== ids.length) throw httpError(400, "Every role must be an active custom role of this organization");
   return ids;
@@ -86,7 +97,7 @@ function cleanOverrides(raw, role, orgType) {
   const side = (name) => {
     const list = raw[name] ?? [];
     if (!Array.isArray(list) || list.length > KEYS.length) throw httpError(400, `permissionOverrides.${name} must be a list`);
-    const keys = [...new Set(list.map(String))];
+    const keys = [...new Set(list.map(String))].filter((k) => !RETIRED.has(k));
     for (const key of keys) {
       const spec = BY_KEY.get(key);
       if (!spec || !offeredTo(spec, role, orgType)) throw httpError(400, `${spec?.label || key.slice(0, 40)} can't be given to this member`);
@@ -177,6 +188,6 @@ async function applyActiveRole(user, role) {
 
 module.exports = {
   EXTRA_ROLE_CHOICES, heldRoles, mainRoleOf, cleanExtraRoles, applyActiveRole,
-  cleanRolePermissions, cleanRoleIds, cleanOverrides, assignedRoleIds, roleGrants,
+  assertCoreRoles, cleanRolePermissions, cleanRoleIds, cleanOverrides, assignedRoleIds, roleGrants,
   baseAccess, resolveAccess, overridesFrom, accessFor, refreshRoleHolders, loadOrg, MAX_ROLES_PER_USER,
 };

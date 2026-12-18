@@ -241,7 +241,7 @@ describe("company workflows", () => {
   });
 });
 
-describe("handled claims and chat previews", () => {
+describe("handled claims", () => {
   test("a claim stays in the approver's list after they mark it paid", async () => {
     const form = new FormData();
     form.set("title", "Team lunch"); form.set("category", "food"); form.set("amount", "100"); form.set("description", "Lunch");
@@ -256,18 +256,6 @@ describe("handled claims and chat previews", () => {
     assert.ok(list.body.items.some((c) => c._id === id));
     const stranger = await api.get("/api/reimbursements", { token: w.e2.token });
     assert.ok(!stranger.body.items.some((c) => c._id === id));
-  });
-
-  test("the conversation list carries the latest message", async () => {
-    const conv = await api.post("/api/chat/conversations", {
-      token: w.adminA, body: { type: "private", participantIds: [w.teacher1.user._id] },
-    });
-    assert.ok([200, 201].includes(conv.status), JSON.stringify(conv.body));
-    const id = conv.body._id;
-    const sent = await api.post(`/api/chat/conversations/${id}/messages`, { token: w.adminA, body: { content: "Newest" } });
-    assert.equal(sent.status, 201, JSON.stringify(sent.body));
-    const list = await api.get("/api/chat/conversations", { token: w.teacher1.token });
-    assert.equal(list.body.find((c) => c._id === id).lastMessage.content, "Newest");
   });
 });
 

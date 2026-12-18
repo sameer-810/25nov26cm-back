@@ -191,7 +191,7 @@ network access to that cluster; no other service is required.
 
 | Suite | Covers |
 |---|---|
-| `tests/security.test.js` | privilege escalation, tenant isolation, leave and reimbursement authorization, chat rules, personal data, sessions, uploads |
+| `tests/security.test.js` | privilege escalation, tenant isolation, leave and reimbursement authorization, personal data, sessions, uploads |
 | `tests/features.test.js` | attendance integrity, time zone, location check-in, classes, time tracking, reports, documents, WhatsApp, member codes |
 | `tests/mcq.test.js` | frozen paper, time limit, attempts, availability window, publish rules, proctoring, share-link tests |
 

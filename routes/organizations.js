@@ -42,7 +42,7 @@ const ACADEMY_MODELS = ["Enquiry", "Admission", "FeePlan", "FeeInvoice", "FeePay
 const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
 const ORG_TYPES = ["academy", "company"];
 const ORG_KINDS = ["academy", "company", "hybrid"];
-const FEATURE_FLAGS = ["attendance", "tasks", "chat", "assignments", "timeTracking", "leaves", "classes", "departments", "projects", "tickets", "assistant", "assistantRecords", "crm", "admissions", "fees", "lectures", "mcq"];
+const FEATURE_FLAGS = ["attendance", "tasks", "assignments", "timeTracking", "leaves", "classes", "departments", "projects", "tickets", "assistant", "assistantRecords", "crm", "admissions", "fees", "lectures", "mcq"];
 
 function readFeatures(features) {
   if (!features || typeof features !== "object" || Array.isArray(features)) throw httpError(400, "Features object required");

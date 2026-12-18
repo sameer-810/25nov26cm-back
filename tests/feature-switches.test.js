@@ -26,7 +26,6 @@ const PROBES = {
   tasks: ["/api/tasks", () => w.e1.token],
   projects: ["/api/projects", () => w.manager.token],
   departments: ["/api/departments", () => w.adminC],
-  chat: ["/api/chat/conversations", () => w.e1.token],
 };
 
 test("attendance reports follow the Attendance switch", async () => {
@@ -88,16 +87,16 @@ describe("organization feature switches", () => {
       token: w.superToken,
       body: {
         name: `Feat ${w.tag}`, type: "company", adminFirstName: "F", adminLastName: "A", adminEmail: `feat${w.tag}@example.test`,
-        adminUsername: `feat${w.tag}`, adminPassword: "OrgAdmin#2026", features: { chat: false, tasks: false },
+        adminUsername: `feat${w.tag}`, adminPassword: "OrgAdmin#2026", features: { departments: false, tasks: false },
       },
     });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     const admin = (await login(api, `feat${w.tag}`, "OrgAdmin#2026")).token;
-    assert.equal((await api.get("/api/chat/conversations", { token: admin })).status, 403);
+    assert.equal((await api.get("/api/departments", { token: admin })).status, 403);
     assert.equal((await api.get("/api/tasks", { token: admin })).status, 403);
     assert.equal((await api.get("/api/projects", { token: admin })).status, 200);
     const me = await api.get("/api/auth/me", { token: admin });
-    assert.equal(me.body.organizationId.features.chat, false);
+    assert.equal(me.body.organizationId.features.departments, false);
     assert.equal(me.body.organizationId.features.mcq !== false, true);
   });
 

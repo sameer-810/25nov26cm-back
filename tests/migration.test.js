@@ -47,7 +47,6 @@ const post = (path, body = {}) => api.post(`/api/tenant-migration/${path}`, { to
 const count = (conn, coll, filter) => conn.db.collection(coll).countDocuments(filter);
 
 describe("moving to an own database", () => {
-  let convB;
   let noteToDelete;
 
   test("nothing can start before the own database is saved and tested, and only an admin may", async () => {
@@ -57,13 +56,6 @@ describe("moving to an own database", () => {
   });
 
   test("the preview lists every collection, its record count and the relationships", async () => {
-    // A chat message is tied to B only through its conversation; A's must stay behind.
-    convB = new mongoose.Types.ObjectId();
-    await shared.db.collection("conversations").insertMany([
-      { _id: convB, organizationId: B, participants: [], createdAt: new Date() },
-      { _id: new mongoose.Types.ObjectId(), organizationId: new mongoose.Types.ObjectId(w.A.organization._id), participants: [] },
-    ]);
-    await shared.db.collection("messages").insertOne({ conversationId: convB, content: "hello", createdAt: new Date() });
     noteToDelete = (await shared.db.collection("notifications").insertOne({ organizationId: B, userId: new mongoose.Types.ObjectId(w.studentB.user._id), title: "x", message: "x" })).insertedId;
 
     assert.equal((await api.put("/api/tenant-database", { token: w.adminB, body: { uri: own.uri } })).status, 200);
@@ -73,9 +65,6 @@ describe("moving to an own database", () => {
     assert.equal(m.status, "previewed");
     const users = m.plan.find((p) => p.coll === "users");
     assert.equal(users.total, await count(shared, "users", { organizationId: B }));
-    const messages = m.plan.find((p) => p.coll === "messages");
-    assert.equal(messages.total, 1);
-    assert.match(messages.scope, /conversationId->Conversation/);
     assert.ok(m.relationships.length > 20);
     assert.ok(m.totals.records >= 4);
     assert.equal(res.body.database.mode, "shared");
@@ -96,8 +85,6 @@ describe("moving to an own database", () => {
     assert.equal(await count(ownConn, "users", { _id: new mongoose.Types.ObjectId(created.body.user._id) }), 1);
     assert.equal((await ownConn.db.collection("users").findOne({ _id: new mongoose.Types.ObjectId(w.studentB.user._id) })).lastName, "Renamed");
     assert.equal(await count(ownConn, "notifications", { _id: noteToDelete }), 0);
-    assert.equal(await count(ownConn, "messages", {}), 1);
-    assert.equal(await count(ownConn, "conversations", { organizationId: { $ne: B } }), 0);
     assert.equal(await count(ownConn, "users", { organizationId: { $ne: B } }), 0);
     const indexes = (await ownConn.db.collection("users").indexes()).map((i) => i.name);
     assert.ok(indexes.includes("unique_member_code_per_org"), indexes.join());

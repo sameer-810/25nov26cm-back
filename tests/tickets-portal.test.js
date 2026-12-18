@@ -58,7 +58,7 @@ describe("raising a ticket", () => {
     await raise(token);
     for (const person of [w.s1, w.teacher1, w.manager, w.studentB]) assert.equal((await api.get("/api/tickets", { token: person.token })).status, 200);
     // Saving someone's switches can't take Tickets away.
-    const saved = await api.put(`/api/tool-access/permissions/${w.e2.user._id}`, { token: w.adminC, body: { access: ["communication", "chat", "tickets"] } });
+    const saved = await api.put(`/api/tool-access/permissions/${w.e2.user._id}`, { token: w.adminC, body: { access: ["communication", "tickets"] } });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     assert.equal((await api.get("/api/tickets", { token: w.e2.token })).status, 200);
   });

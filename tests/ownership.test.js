@@ -61,8 +61,8 @@ describe("Super Admin feature switches", () => {
     assert.match(crm.body.message, /platform administrator/);
     assert.equal((await api.patch("/api/organizations/my/features", { token: w.adminA, body: { features: { fees: true } } })).status, 403);
     // The Chat switch used to resend every feature from the admin's stale copy. It no longer can undo the lock.
-    assert.equal((await api.patch("/api/organizations/my/features", { token: w.adminA, body: { features: { chat: false } } })).status, 200);
-    assert.equal((await api.patch("/api/organizations/my/features", { token: w.adminA, body: { features: { chat: true } } })).status, 200);
+    assert.equal((await api.patch("/api/organizations/my/features", { token: w.adminA, body: { features: { departments: false } } })).status, 200);
+    assert.equal((await api.patch("/api/organizations/my/features", { token: w.adminA, body: { features: { departments: true } } })).status, 200);
     assert.equal((await api.get("/api/enquiries", { token: w.adminA })).status, 403);
     // Switching a locked feature off again is harmless.
     assert.equal((await api.patch("/api/organizations/my/features", { token: w.adminA, body: { features: { crm: false } } })).status, 200);

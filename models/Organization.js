@@ -25,10 +25,11 @@ const organizationSchema = new mongoose.Schema(
     email: { type: String, default: "" },
     isActive: { type: Boolean, default: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    // Set when the admin finishes the role cleanup: only Admin, Teacher and Student can be given.
+    coreRolesOnly: { type: Boolean, default: false },
     features: {
       attendance: { type: Boolean, default: true },
       tasks: { type: Boolean, default: true },
-      chat: { type: Boolean, default: true },
       assignments: { type: Boolean, default: true },
       timeTracking: { type: Boolean, default: true },
       leaves: { type: Boolean, default: true },

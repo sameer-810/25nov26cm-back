@@ -165,7 +165,7 @@ describe("the 25 permission switches", () => {
     const perms = await me(token);
     assert.equal(perms.tickets, true);
     assert.equal(perms.attendance, false); // a role default, but not ticked
-    assert.equal(perms.chat, false);
+    assert.equal(perms.chat, undefined, "the retired Chat switch is gone");
     assert.equal((await api.get("/api/attendance/my", { token })).status, 403);
     assert.equal((await api.get("/api/tickets", { token })).status, 200);
   });
@@ -180,14 +180,14 @@ describe("the 25 permission switches", () => {
   });
 
   test("a module switch closes everything inside it, and edits apply at once", async () => {
-    const created = await newUser(w.adminC, { role: "employee", access: ["workforce", "attendance", "communication", "chat"] });
+    const created = await newUser(w.adminC, { role: "employee", access: ["workforce", "attendance", "members"] });
     const id = created.body.user._id;
     const token = (await login(api, created.body.user.username, "Passw0rd#12")).token;
     assert.equal((await api.get("/api/attendance/my", { token })).status, 200);
-    const off = await api.put(`/api/users/${id}`, { token: w.adminC, body: { access: ["attendance", "communication", "chat"] } });
+    const off = await api.put(`/api/users/${id}`, { token: w.adminC, body: { access: ["attendance", "members"] } });
     assert.equal(off.status, 200, JSON.stringify(off.body));
     assert.equal((await api.get("/api/attendance/my", { token })).status, 403);
-    assert.equal((await me(token)).chat, true);
+    assert.equal((await me(token)).members, true);
 
     const logs = (await api.get("/api/activity-logs?limit=20", { token: w.adminC })).body;
     assert.ok((logs.logs || logs).some((l) => l.action === "permissions_updated" && /workforce=off/.test(l.details)));
@@ -265,12 +265,11 @@ describe("Access Management on Edit Member", () => {
     const token = (await login(api, created.body.user.username, "Passw0rd#12")).token;
     const perms = await me(token);
     for (const key of ["members", "workforce", "academy", "attendance", "mcq"]) assert.equal(perms[key], true, key);
-    for (const key of ["sales", "communication", "reports", "crm", "chat", "teamReports", "auditHistory"]) assert.equal(perms[key], false, key);
+    for (const key of ["sales", "communication", "reports", "crm", "teamReports", "auditHistory"]) assert.equal(perms[key], false, key);
     const status = async (url) => (await api.get(url, { token })).status;
     assert.equal(await status("/api/users"), 200);
     assert.equal(await status("/api/attendance/my"), 200);
     assert.equal(await status("/api/mcq/questions"), 200);
-    assert.equal(await status("/api/chat/conversations"), 403);
     assert.equal(await status("/api/whatsapp/notifications"), 403, "WhatsApp is part of Communication");
     assert.equal((await api.get("/api/whatsapp/notifications", { token: w.teacher1.token })).status, 200);
     assert.equal(await status("/api/activity-logs"), 403);
@@ -293,7 +292,7 @@ describe("Access Management on Edit Member", () => {
 });
 
 describe("Roles, member permissions and member tickets", () => {
-  const ALL_SIX = ["members", "workforce", "timeTracking", "sales", "crm", "academy", "mcq", "communication", "chat", "reports", "performanceReports"];
+  const ALL_SIX = ["members", "workforce", "timeTracking", "sales", "crm", "academy", "mcq", "communication", "reports", "performanceReports"];
   const signIn = async (user) => (await login(api, user.username, "Passw0rd#12")).token;
 
   test("an admin creates Admin, Manager and Member accounts; the role list offers them", async () => {
@@ -316,7 +315,7 @@ describe("Roles, member permissions and member tickets", () => {
     assert.ok(listed.filter((p) => p.isModule).every((p) => p.available && p.on), "all six on and available");
     const token = await signIn(created.body.user);
     const status = async (url) => (await api.get(url, { token })).status;
-    for (const url of ["/api/users", "/api/enquiries", "/api/chat/conversations", "/api/performance", "/api/timetracking/my", "/api/mcq/questions"]) assert.equal(await status(url), 200, url);
+    for (const url of ["/api/users", "/api/enquiries", "/api/performance", "/api/timetracking/my", "/api/mcq/questions"]) assert.equal(await status(url), 200, url);
     for (const url of ["/api/fees/invoices", "/api/attendance/my", "/api/activity-logs", "/api/settings"]) assert.ok((await status(url)) >= 400, url);
     const leads = (await api.get("/api/enquiries", { token })).body;
     assert.equal((leads.items || leads.enquiries || leads).length ?? 0, 0, "a member sees only leads assigned to them");

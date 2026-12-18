@@ -86,16 +86,16 @@ describe("roles that grant permissions", () => {
   });
 
   test("a person's earlier switches survive being given a role", async () => {
-    const off = await api.put(`/api/tool-access/permissions/${w.e2.user._id}`, { token: w.adminC, body: { permissions: { chat: false } } });
+    const off = await api.put(`/api/tool-access/permissions/${w.e2.user._id}`, { token: w.adminC, body: { permissions: { attendance: false } } });
     assert.equal(off.status, 200, JSON.stringify(off.body));
     assert.equal((await editUser(w.adminC, w.e2, { roleIds: [timeLead] })).status, 200);
     const perms = await me(w.e2);
-    assert.equal(perms.chat, false, "the earlier switch-off is kept as a Deny");
+    assert.equal(perms.attendance, false, "the earlier switch-off is kept as a Deny");
     assert.equal(perms.teamTimeTracking, true);
     const detail = await api.get(`/api/tool-access/permissions/${w.e2.user._id}`, { token: w.adminC });
     const byKey = Object.fromEntries(detail.body.permissions.map((p) => [p.key, p]));
     assert.equal(byKey.teamTimeTracking.inherited, true);
-    assert.deepEqual(detail.body.overrides.deny, ["chat"]);
+    assert.deepEqual(detail.body.overrides.deny, ["attendance"]);
   });
 
   test("removing a role from someone takes its permissions away", async () => {

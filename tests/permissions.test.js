@@ -85,11 +85,11 @@ describe("individual permissions", () => {
   });
 
   test("a feature the organization switched off is not offered", async () => {
-    await api.put(`/api/organizations/${w.C.organization._id}`, { token: w.superToken, body: { features: { chat: false } } });
+    await api.put(`/api/organizations/${w.C.organization._id}`, { token: w.superToken, body: { features: { timeTracking: false } } });
     const res = await api.get(url(w.e2), { token: w.adminC });
-    assert.ok(!res.body.permissions.some((p) => p.key === "chat"));
-    assert.equal((await setPerms(w.adminC, w.e2, { chat: true })).status, 400);
-    await api.put(`/api/organizations/${w.C.organization._id}`, { token: w.superToken, body: { features: { chat: true } } });
+    assert.ok(!res.body.permissions.some((p) => p.key === "timeTracking"));
+    assert.equal((await setPerms(w.adminC, w.e2, { timeTracking: true })).status, 400);
+    await api.put(`/api/organizations/${w.C.organization._id}`, { token: w.superToken, body: { features: { timeTracking: true } } });
   });
 
   test("only an admin of the person's own organization can change them", async () => {

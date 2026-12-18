@@ -272,51 +272,6 @@ describe("reimbursement authorization", () => {
   });
 });
 
-describe("chat rules", () => {
-  test("a student cannot create group, department or broadcast conversations", async () => {
-    for (const type of ["group", "department", "broadcast"]) {
-      const res = await api.post("/api/chat/conversations", {
-        token: w.s1.token, body: { type, name: `Room ${type}`, participantIds: [w.s2.user._id] },
-      });
-      assert.equal(res.status, 403, `${type} -> ${res.status}`);
-    }
-  });
-
-  test("class conversations cannot be forged through the chat API", async () => {
-    const res = await api.post("/api/chat/conversations", {
-      token: w.teacher1.token, body: { type: "class", name: "Fake class", participantIds: [w.s1.user._id] },
-    });
-    assert.equal(res.status, 400);
-  });
-
-  test("participants from another organization are refused", async () => {
-    const res = await api.post("/api/chat/conversations", {
-      token: w.teacher1.token, body: { type: "private", participantIds: [w.studentB.user._id] },
-    });
-    assert.equal(res.status, 400);
-  });
-
-  test("a private conversation is created once and only participants can post", async () => {
-    const first = await api.post("/api/chat/conversations", {
-      token: w.s1.token, body: { type: "private", participantIds: [w.teacher1.user._id] },
-    });
-    assert.ok([200, 201].includes(first.status), JSON.stringify(first.body));
-    const again = await api.post("/api/chat/conversations", {
-      token: w.teacher1.token, body: { type: "private", participantIds: [w.s1.user._id] },
-    });
-    assert.equal(String(again.body._id), String(first.body._id));
-
-    const outsider = await api.post(`/api/chat/conversations/${first.body._id}/messages`, {
-      token: w.s2.token, body: { content: "let me in" },
-    });
-    assert.equal(outsider.status, 403);
-    const sent = await api.post(`/api/chat/conversations/${first.body._id}/messages`, {
-      token: w.s1.token, body: { content: "hello teacher" },
-    });
-    assert.equal(sent.status, 201, JSON.stringify(sent.body));
-  });
-});
-
 describe("personal data exposure", () => {
   test("a student only sees a minimal profile of a classmate", async () => {
     const res = await api.get(`/api/users/${w.s2.user._id}`, { token: w.s1.token });

@@ -1,6 +1,5 @@
 const express = require("express");
 const Class = require("../models/Class");
-const Conversation = require("../models/Conversation");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { logActivity } = require("../utils/activityLogger");
@@ -21,27 +20,6 @@ async function resolveTeacher(value, organizationId) {
   if (isBlank(value)) return undefined;
   const [teacherId] = await assertOrgUsers(value, organizationId, "teacherId", { roles: ["teacher", "org_admin"] });
   return teacherId;
-}
-
-// Keeps the class chat in step with the class roster, creating it the first
-// time the class has members.
-async function syncClassConversation(cls, actorId) {
-  const participants = [...(cls.students || []), ...(cls.teacherId ? [cls.teacherId] : [])].map((p) => String(p._id || p));
-  const conv = await Conversation.findOne({ classId: cls._id });
-  if (conv) {
-    conv.participants = participants;
-    conv.name = cls.className;
-    await conv.save();
-  } else if (participants.length > 0) {
-    await Conversation.create({
-      type: "class",
-      name: cls.className,
-      participants,
-      organizationId: cls.organizationId,
-      classId: cls._id,
-      createdBy: actorId,
-    });
-  }
 }
 
 // Teachers may change only their own classes; org admins change any.
@@ -84,7 +62,6 @@ router.post("/", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) =
   const students = await assertOrgUsers(req.body.students, organizationId, "students", { roles: ["student"] });
 
   const cls = await Class.create({ className, teacherId, students, organizationId });
-  await syncClassConversation(cls, req.user._id);
   await logActivity(req.user._id, organizationId, "class_created", `Created class: ${className}`);
 
   return res.status(201).json(await populateClass(Class.findById(cls._id)));
@@ -105,7 +82,6 @@ router.put("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res)
   if (req.body.students !== undefined) cls.students = await assertOrgUsers(req.body.students, organizationId, "students", { roles: ["student"] });
   await cls.save();
 
-  await syncClassConversation(cls, req.user._id);
   await logActivity(req.user._id, organizationId, "class_updated", `Updated class: ${cls.className}`);
   return res.json(await populateClass(Class.findById(cls._id)));
 }));
@@ -118,7 +94,6 @@ router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, r
     { new: true }
   );
   if (!cls) return res.status(404).json({ message: "Class not found" });
-  await Conversation.updateOne({ classId: cls._id }, { isActive: false });
   await logActivity(req.user._id, req.user.organizationId, "class_deleted", `Deleted class: ${cls.className}`);
   return res.json({ message: "Class deleted" });
 }));
@@ -131,7 +106,6 @@ router.post("/:id/students", ...roleMiddleware("org_admin", "teacher"), asyncHan
   const cls = await Class.findOneAndUpdate(manageFilter(req), { $addToSet: { students: { $each: studentIds } } }, { new: true });
   if (!cls) return res.status(404).json({ message: "Class not found" });
 
-  await syncClassConversation(cls, req.user._id);
   return res.json(await populateClass(Class.findById(cls._id)));
 }));
 
@@ -141,7 +115,6 @@ router.delete("/:id/students/:userId", ...roleMiddleware("org_admin", "teacher")
   const cls = await Class.findOneAndUpdate(manageFilter(req), { $pull: { students: req.params.userId } }, { new: true });
   if (!cls) return res.status(404).json({ message: "Class not found" });
 
-  await syncClassConversation(cls, req.user._id);
   return res.json(await populateClass(Class.findById(cls._id)));
 }));
 

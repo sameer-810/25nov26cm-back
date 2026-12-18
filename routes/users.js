@@ -16,7 +16,7 @@ const {
 } = require("../utils/members");
 const { readShift } = require("../utils/memberShift");
 const { can, cleanAccess, defaultAccess, effectiveAccess, describeChange, grantable } = require("../utils/permissions");
-const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
+const { accessFor, cleanRoleIds, cleanOverrides, assignedRoleIds, cleanExtraRoles, assertCoreRoles, EXTRA_ROLE_CHOICES } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 const { escapeRegex } = require("../utils/mcq/scope");
 const { canEditStudents, assertVisibleStudents, studentScope } = require("../utils/academy/studentAccess");
@@ -303,6 +303,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
     const before = (target.extraRoles || []).slice().sort().join(", ");
     if (before !== extraRoles.slice().sort().join(", ")) {
       if (isSelf) return res.status(403).json({ message: "You cannot change your own roles" });
+      await assertCoreRoles(targetOrgId, extraRoles.filter((r) => !(target.extraRoles || []).includes(r)));
       extraRolesChange = `other roles: ${extraRoles.join(", ") || "none"} (was ${before || "none"})`;
     }
     update.extraRoles = extraRoles;
@@ -352,7 +353,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
     update.permissionOverrides = state.permissionOverrides;
     if (options.roleIds) {
       const before = assignedRoleIds({ roleIds: target.roleIds });
-      if (before.slice().sort().join() !== options.roleIds.slice().sort().join()) rolesChange = `roles: ${options.roleIds.length} assigned (was ${before.length})`;
+      if (before.slice().sort().join() !== options.roleIds.slice().sort().join()) rolesChange = `custom roles: ${options.roleIds.join(", ") || "none"} (was ${before.join(", ") || "none"})`;
       update.roleIds = options.roleIds;
     }
     accessChange = describeChange(effectiveAccess(target, org?.type), update.access);
@@ -379,6 +380,11 @@ router.put("/:id", asyncHandler(async (req, res) => {
   const profileChanged = PROFILE_KEYS.filter((k) => update[k] !== undefined && String(update[k] ?? "") !== String(target[k] ?? ""));
   const before = target.toObject().shift || {};
   if (update.shift && Object.keys(update.shift).some((k) => update.shift[k] !== (before[k] || ""))) profileChanged.push("shift");
+  // The old role goes in the log, so a role change can be put back.
+  const roleChange = [
+    update.role && update.role !== target.role ? `role: ${update.role} (was ${target.role})` : "",
+    update.roleId !== undefined && String(update.roleId ?? "") !== String(target.roleId ?? "") ? `main custom role: ${update.roleId || "none"} (was ${target.roleId || "none"})` : "",
+  ].filter(Boolean).join(", ");
   Object.assign(target, update);
   if (hasPassword) {
     target.password = String(req.body.password);
@@ -393,6 +399,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
   if (target.biometricId) await requeueBiometricId(targetOrgId, target.biometricId);
   if (accessChange) await logActivity(req.user._id, targetOrgId, "permissions_updated", `${target.username}: ${accessChange}`.slice(0, 500), req.ip);
   if (profileChanged.length) await logActivity(req.user._id, targetOrgId, "profile_updated", `${target.username}: ${profileChanged.join(", ")}`.slice(0, 500), req.ip);
+  if (roleChange) await logActivity(req.user._id, targetOrgId, "role_changed", `${target.username}: ${roleChange}`.slice(0, 500), req.ip);
   if (extraRolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${extraRolesChange}`.slice(0, 500), req.ip);
   if (rolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${rolesChange}`.slice(0, 500), req.ip);
 

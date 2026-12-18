@@ -6,11 +6,11 @@ const RolePermission = require("../models/RolePermission");
 const Organization = require("../models/Organization");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
-const { isReservedRoleName, canManageRole } = require("../utils/roles");
+const { isReservedRoleName, canManageRole, CORE_ROLES } = require("../utils/roles");
 const User = require("../models/User");
 const { isObjectId, httpError } = require("../utils/identity");
 const { PERMISSIONS, defaultAccess, offeredTo } = require("../utils/permissions");
-const { cleanRolePermissions, refreshRoleHolders } = require("../utils/roleAccess");
+const { cleanRolePermissions, refreshRoleHolders, assertCoreRoles } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 
 // Academies have office staff too: employees can be given Batches, Syllabus and the other academy switches.
@@ -39,12 +39,13 @@ function roleDefaults(role, orgType) {
 }
 
 router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (req, res) => {
-  const org = await Organization.findById(req.user.organizationId).select("organizationType type");
+  const org = await Organization.findById(req.user.organizationId).select("organizationType type coreRolesOnly");
   const orgType = org?.organizationType || "academy";
 
-  const allowedSystemNames =
+  const offered =
     orgType === "academy" ? ACADEMIC_ROLES :
     orgType === "company" ? COMPANY_ROLES  : ALL_ROLES;
+  const allowedSystemNames = org?.coreRolesOnly ? offered.filter((r) => CORE_ROLES.includes(r)) : offered;
 
   const systemRoles = allowedSystemNames.map((name) => ({
     _id: `system-${name}`,
@@ -75,7 +76,7 @@ router.get("/", ...roleMiddleware("org_admin", "manager"), asyncHandler(async (r
     const base = role.baseRole ? roleDefaults(role.baseRole, org?.type) : [];
     const own = (role.permissions || []).filter((k) => byKey.has(k) && !byKey.get(k).isModule && !base.some((b) => b._id === k))
       .map((k) => ({ _id: k, resource: byKey.get(k).section || byKey.get(k).group, action: byKey.get(k).label, description: byKey.get(k).hint }));
-    return { ...role, permissionKeys: role.permissions || [], permissions: [...base, ...own], userCount: holders.get(String(role._id)) || 0 };
+    return { ...role, permissionKeys: role.permissions || [], permissions: [...base, ...own], userCount: holders.get(String(role._id)) || 0, assignable: !org?.coreRolesOnly };
   });
 
   res.json([...systemRoles, ...customRoles]);
@@ -144,6 +145,7 @@ async function withPermissions(role) {
 }
 
 router.post("/", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  await assertCoreRoles(req.user.organizationId, [], { custom: true });
   const roleName = validateRoleName(req.body.roleName);
   const baseRole = validateBaseRole(req.body.baseRole);
   const permissionIds = await validatePermissionIds(req.body.permissionIds);
@@ -192,6 +194,46 @@ router.put("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res)
   res.json(await withPermissions(role));
 }));
 
+// Role cleanup: the people still outside Admin, Teacher and Student (or holding a custom role), and
+// the custom roles with their holders. Each person is moved with the normal Edit Member update, so
+// every move is checked and logged with its old role; this only lists and, at the end, locks.
+async function cleanupState(organizationId) {
+  const roles = await Role.find({ organizationId, isSystem: { $ne: true } }).select("roleName baseRole isActive").sort({ roleName: 1 }).lean();
+  const customIds = roles.map((r) => r._id);
+  const people = await User.find({
+    organizationId,
+    $or: [{ role: { $nin: CORE_ROLES } }, { extraRoles: { $elemMatch: { $nin: CORE_ROLES } } }, { roleId: { $in: customIds } }, { roleIds: { $in: customIds } }],
+  }).select("firstName lastName username role extraRoles roleId roleIds isActive").sort({ firstName: 1, lastName: 1 }).lean();
+  const names = new Map(roles.map((r) => [String(r._id), r.roleName]));
+  const customOf = (u) => [...new Set([u.roleId, ...(u.roleIds || [])].filter((id) => id && names.has(String(id))).map(String))];
+  const holders = (id) => people.filter((u) => customOf(u).includes(String(id))).length;
+  return {
+    people: people.map((u) => ({
+      _id: u._id, name: `${u.firstName || ""} ${u.lastName || ""}`.trim() || u.username, username: u.username, role: u.role,
+      extraRoles: u.extraRoles || [], customRoles: customOf(u).map((id) => names.get(id)), isActive: u.isActive !== false,
+    })),
+    roles: roles.map((r) => ({ _id: r._id, roleName: r.roleName, baseRole: r.baseRole || null, holders: holders(r._id) })),
+  };
+}
+
+router.get("/cleanup", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  const org = await Organization.findById(req.user.organizationId).select("coreRolesOnly").lean();
+  res.json({ coreRoles: CORE_ROLES, coreRolesOnly: !!org?.coreRolesOnly, ...(await cleanupState(req.user.organizationId)) });
+}));
+
+// Turns the three-role limit on once nobody is left outside it, or back off (undo).
+router.put("/cleanup/lock", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
+  const on = req.body.on === true;
+  const { organizationId } = req.user;
+  if (on) {
+    const { people } = await cleanupState(organizationId);
+    if (people.length) return res.status(409).json({ message: `${people.length} ${people.length === 1 ? "person still needs" : "people still need"} a new role first`, remaining: people.length });
+  }
+  await Organization.updateOne({ _id: organizationId }, { $set: { coreRolesOnly: on } });
+  await logActivity(req.user._id, organizationId, on ? "roles_limited" : "roles_unlimited", on ? "Only Admin, Teacher and Student can be assigned" : "All roles can be assigned again", req.ip);
+  res.json({ coreRolesOnly: on });
+}));
+
 router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Role not found" });
   const { organizationId } = req.user;
@@ -200,7 +242,8 @@ router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, r
   const role = await Role.findOneAndDelete({ _id: req.params.id, organizationId, isSystem: { $ne: true } });
   if (!role) return res.status(404).json({ message: "Role not found" });
   await RolePermission.deleteMany({ roleId: role._id });
-  await logActivity(req.user._id, organizationId, "role_deleted", role.roleName, req.ip);
+  // The permissions go in the log so the role can be rebuilt if it was removed by mistake.
+  await logActivity(req.user._id, organizationId, "role_deleted", `${role.roleName}${role.baseRole ? ` (works as ${role.baseRole})` : ""}: ${(role.permissions || []).join(", ") || "no permissions"}`.slice(0, 500), req.ip);
   res.json({ message: "Role deleted" });
 }));
 

@@ -3,6 +3,8 @@
 // accepted if they are exact system roles the actor is allowed to manage.
 // A "member" has no module of its own: only the ones an admin ticks under Member access (utils/toolAccess).
 const SYSTEM_ROLES = ["superadmin", "org_admin", "manager", "teacher", "employee", "student", "member"];
+// The only roles an organization can give once it has finished its role cleanup (routes/roles.js).
+const CORE_ROLES = ["org_admin", "teacher", "student"];
 
 // Roles each actor may create, edit and reset passwords for.
 const MANAGEABLE_ROLES = {
@@ -27,4 +29,4 @@ const holdsRole = (roles) => ({ $or: [{ role: { $in: roles } }, { extraRoles: { 
 const manageableRoles = (actorRole) => MANAGEABLE_ROLES[actorRole] || [];
 const canManageRole = (actorRole, targetRole) => manageableRoles(actorRole).includes(targetRole);
 
-module.exports = { SYSTEM_ROLES, holdsRole, isReservedRoleName, isSystemRole, manageableRoles, canManageRole };
+module.exports = { SYSTEM_ROLES, CORE_ROLES, holdsRole, isReservedRoleName, isSystemRole, manageableRoles, canManageRole };

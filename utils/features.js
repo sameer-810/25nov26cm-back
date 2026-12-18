@@ -11,12 +11,11 @@ const FEATURE_PATHS = {
   projects: ["/api/projects"],
   departments: ["/api/departments"],
   classes: ["/api/classes"],
-  chat: ["/api/chat"],
   mcq: ["/api/mcq"],
 };
 const LABELS = {
   attendance: "Attendance", leaves: "Leave", timeTracking: "Time Tracking", tasks: "Tasks", projects: "Projects",
-  departments: "Departments", classes: "Classes", chat: "Chat", mcq: "MCQ",
+  departments: "Departments", classes: "Classes", mcq: "MCQ",
 };
 
 function featureFor(url) {
