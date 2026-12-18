@@ -39,17 +39,20 @@ const marksAllStudents = (user) => ["manager", "employee", "member"].includes(us
 const isMarker = (user) => STAFF_ROLES.includes(user.role) || marksAllStudents(user);
 const targetsOf = (user) => [...(ALLOWED_TARGETS[user.role] || []), ...(marksAllStudents(user) ? ["student"] : [])];
 
-// The people whose attendance this person handles, as a filter; `roleFilter` narrows it to one role.
-async function attendanceMembers(user, roleFilter) {
+// `roleFilter` from a query: one role, or several separated by commas ("employee,member").
+const roleList = (roleFilter) => (roleFilter ? String(roleFilter).split(",").filter(Boolean) : []);
+
+// The people whose attendance this person handles, as a filter; `roles` narrows it to those roles.
+async function attendanceMembers(user, roles = []) {
   if (user.role === "org_admin") {
-    return { ...(await teamMemberFilter(user)), role: roleFilter || { $in: ALLOWED_TARGETS.org_admin } };
+    return { ...(await teamMemberFilter(user)), role: { $in: roles.length ? roles : ALLOWED_TARGETS.org_admin } };
   }
   const base = { organizationId: user.organizationId, isActive: true };
   const groups = [];
   if (user.role === "teacher") groups.push({ role: "student", _id: { $in: await teacherStudentIds(user) } });
   if (user.role === "manager") groups.push({ role: "employee", managerId: { $in: [user._id, null] } });
   if (marksAllStudents(user)) groups.push({ role: "student" });
-  const wanted = groups.filter((g) => !roleFilter || g.role === roleFilter);
+  const wanted = groups.filter((g) => !roles.length || roles.includes(g.role));
   if (!wanted.length) return { ...base, _id: null };
   return wanted.length === 1 ? { ...base, ...wanted[0] } : { ...base, $or: wanted };
 }
@@ -313,7 +316,8 @@ router.get("/org", asyncHandler(async (req, res) => {
     .sort({ date: -1 })
     .limit(200);
 
-  if (roleFilter) records = records.filter((r) => r.userId?.role === roleFilter);
+  const roles = roleList(roleFilter);
+  if (roles.length) records = records.filter((r) => roles.includes(r.userId?.role));
   return res.json(records);
 }));
 
@@ -322,7 +326,8 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
   if (!isMarker(req.user)) return res.status(403).json({ message: "Access denied" });
 
   const { roleFilter, policyId } = req.query;
-  if (roleFilter && !targetsOf(req.user).includes(roleFilter)) {
+  const roles = roleList(roleFilter);
+  if (roles.some((r) => !targetsOf(req.user).includes(r))) {
     return res.status(403).json({ message: "Access denied to this role filter" });
   }
 
@@ -330,7 +335,7 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
   const firstPolicy = policies[0];
   const { dateStr: today, timeStr: currentTime } = nowInPolicyZone(firstPolicy);
 
-  const memberQuery = await attendanceMembers(req.user, roleFilter);
+  const memberQuery = await attendanceMembers(req.user, roles);
   // Students by batch or course. The batches offered are the ones this person works with.
   const inBatch = roleFilter === "student" ? await batchStudentIds(req.user, req.query) : null;
   if (inBatch) memberQuery.$and = [{ _id: { $in: inBatch } }];
