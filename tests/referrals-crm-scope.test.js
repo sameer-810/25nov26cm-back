@@ -172,8 +172,7 @@ describe("referrals", () => {
     const third = await ok(refer(w.s1.token, { friendName: "Enrol Me" }), 201);
     const detail = await ok(api.get(`/api/referrals/${third._id}`, { token: w.adminA }));
     const app = await ok(api.post("/api/admissions", { token: w.adminA, body: { enquiryId: detail.enquiryId, firstName: "Enrol", lastName: "Me", email: `enrol${w.tag}@example.com`, education: "FSc", courseId: course._id, batchId: batch._id } }), 201);
-    await ok(api.post(`/api/admissions/${app._id}/review`, { token: w.adminA, body: { decision: "approved" } }));
-    const enrolled = await ok(api.post(`/api/admissions/${app._id}/enrol`, { token: w.adminA }), 201);
+    const enrolled = await ok(api.post(`/api/admissions/${app._id}/review`, { token: w.adminA, body: { decision: "approved" } }), 201);
     const after = await ok(api.get(`/api/referrals/${third._id}`, { token: w.adminA }));
     assert.equal(after.status, "admitted");
     assert.equal(after.newStudentId._id, enrolled.student._id);

@@ -198,19 +198,17 @@ describe("admissions", () => {
     assert.equal(await status(apply(w.adminA, { enquiryId: enquiry._id })), 409);
   });
 
-  test("only the admin approves, and enrolling needs approval first", async () => {
+  test("only the admin approves, and a pending application can't be enrolled", async () => {
     assert.equal(await status(post(`/api/admissions/${application._id}/review`, manager.token, { decision: "approved" })), 403);
     assert.equal(await status(post(`/api/admissions/${application._id}/enrol`, manager.token)), 403);
     assert.equal(await status(post(`/api/admissions/${application._id}/enrol`, w.adminA)), 409);
     assert.equal(await status(post(`/api/admissions/${application._id}/review`, w.adminA, { decision: "maybe" })), 400);
     assert.equal(await status(post(`/api/admissions/${application._id}/review`, w.adminB, { decision: "approved" })), 404);
-    await ok(post(`/api/admissions/${application._id}/review`, w.adminA, { decision: "approved" }));
-    assert.equal(await status(post(`/api/admissions/${application._id}/review`, w.adminA, { decision: "rejected" })), 409);
     assert.equal(await status(post(`/api/admissions/${application._id}/enrol`, w.adminB)), 404);
   });
 
-  test("simultaneous enrolling makes one user, shows the password once, and the student can sign in", async () => {
-    const results = await Promise.all(Array.from({ length: 5 }, () => post(`/api/admissions/${application._id}/enrol`, w.adminA)));
+  test("simultaneous approvals make one user, show the password once, and the student can sign in", async () => {
+    const results = await Promise.all(Array.from({ length: 5 }, () => post(`/api/admissions/${application._id}/review`, w.adminA, { decision: "approved" })));
     const created = results.filter((r) => r.status === 201);
     assert.equal(created.length, 1, JSON.stringify(results.map((r) => [r.status, r.body])));
     assert.ok(results.every((r) => [200, 201].includes(r.status)));
@@ -218,8 +216,9 @@ describe("admissions", () => {
     const { student, tempPassword } = created[0].body;
     assert.equal(await User.countDocuments({ email: email() }), 1);
 
-    const again = await ok(post(`/api/admissions/${application._id}/enrol`, w.adminA));
+    const again = await ok(post(`/api/admissions/${application._id}/review`, w.adminA, { decision: "approved" }));
     assert.equal(again.alreadyEnrolled, true);
+    assert.equal(await status(post(`/api/admissions/${application._id}/review`, w.adminA, { decision: "rejected" })), 409);
     assert.equal(again.tempPassword, undefined);
     assert.equal(String(again.student._id), String(student._id));
 
@@ -240,12 +239,11 @@ describe("admissions", () => {
     assert.equal(await status(api.del(`/api/admissions/${application._id}`, { token: w.adminA })), 409);
   });
 
-  test("a failed enrolment changes nothing and can be retried", async () => {
+  test("a failed approval changes nothing and can be retried", async () => {
     const taken = await ok(apply(w.adminA, { email: `clash${w.tag}@example.test` }), 201);
-    await ok(post(`/api/admissions/${taken._id}/review`, w.adminA, { decision: "approved" }));
     await createUser(api, w.adminA, { username: `clash${w.tag}x`, email: `clash${w.tag}@example.test`, firstName: "Al", lastName: "Ready", role: "student" }, { loginAs: false });
-    assert.equal(await status(post(`/api/admissions/${taken._id}/enrol`, w.adminA)), 409);
-    assert.equal((await ok(get(`/api/admissions/${taken._id}`, w.adminA))).status, "approved");
+    assert.equal(await status(post(`/api/admissions/${taken._id}/review`, w.adminA, { decision: "approved" })), 409);
+    assert.equal((await ok(get(`/api/admissions/${taken._id}`, w.adminA))).status, "applied");
     await ok(api.del(`/api/admissions/${taken._id}`, { token: w.adminA }));
   });
 
@@ -258,8 +256,7 @@ describe("admissions", () => {
     const pending = await ok(apply(w.adminA, { email: mail, courseId: bio._id, batchId: undefined }), 201);
     assert.equal(pending.batchId, null);
     assert.equal(pending.courseId.title, bio.title);
-    await ok(post(`/api/admissions/${pending._id}/review`, w.adminA, { decision: "approved" }));
-    const { student } = await ok(post(`/api/admissions/${pending._id}/enrol`, w.adminA), 201);
+    const { student } = await ok(post(`/api/admissions/${pending._id}/review`, w.adminA, { decision: "approved" }), 201);
 
     const saved = await User.findById(student._id).lean();
     assert.deepEqual(saved.courseIds.map(String), [bio._id]);
@@ -297,10 +294,9 @@ describe("admissions", () => {
     const Log = require("../models/ActivityLog");
     assert.ok(await Log.exists({ action: "admission_updated", details: /totalFeeMinor/ }));
 
-    await ok(post(`/api/admissions/${draft._id}/review`, w.adminA, { decision: "approved" }));
-    const enrolled = await ok(post(`/api/admissions/${draft._id}/enrol`, w.adminA), 201);
+    const enrolled = await ok(post(`/api/admissions/${draft._id}/review`, w.adminA, { decision: "approved" }), 201);
     assert.match(enrolled.student.userId, /\d+$/);
-    await ok(post(`/api/admissions/${draft._id}/enrol`, w.adminA)); // a repeat bills nothing more
+    await ok(post(`/api/admissions/${draft._id}/review`, w.adminA, { decision: "approved" })); // a repeat bills nothing more
 
     const account = await ok(get(`/api/fees/students/${enrolled.student._id}`, w.adminA));
     assert.equal(account.invoices.length, 1);
@@ -314,16 +310,14 @@ describe("admissions", () => {
     await ok(post(`/api/fees/payments/${account.payments[0]._id}/reverse`, w.adminA, { notes: "Test cleanup" }), 201);
   });
 
-  test("students enrolled at the same moment get distinct, sequential User IDs", async () => {
+  test("students approved at the same moment get distinct, sequential User IDs", async () => {
     const ids = await makeCourse(w.adminA, "Statistics");
     const idsBatch = await makeBatch(w.adminA, ids._id, w.teacher1.user._id, "Statistics Morning");
     const drafts = [];
     for (let i = 0; i < 4; i += 1) {
-      const draft = await ok(apply(w.adminA, { email: `seq${i}${w.tag}@example.test`, courseId: ids._id, batchId: idsBatch._id }), 201);
-      await ok(post(`/api/admissions/${draft._id}/review`, w.adminA, { decision: "approved" }));
-      drafts.push(draft);
+      drafts.push(await ok(apply(w.adminA, { email: `seq${i}${w.tag}@example.test`, courseId: ids._id, batchId: idsBatch._id }), 201));
     }
-    const results = await Promise.all(drafts.map((d) => post(`/api/admissions/${d._id}/enrol`, w.adminA)));
+    const results = await Promise.all(drafts.map((d) => post(`/api/admissions/${d._id}/review`, w.adminA, { decision: "approved" })));
     assert.ok(results.every((r) => r.status === 201), JSON.stringify(results.map((r) => [r.status, r.body.message])));
     const codes = results.map((r) => r.body.student.userId);
     assert.equal(new Set(codes).size, 4);

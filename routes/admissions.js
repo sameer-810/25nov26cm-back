@@ -29,7 +29,7 @@ const STATUSES = Admission.schema.path("status").enumValues;
 const POPULATE = [
   { path: "courseId", select: "title" },
   { path: "batchId", select: "batchName" },
-  { path: "studentId", select: "firstName lastName username" },
+  { path: "studentId", select: "firstName lastName username userId" },
 ];
 
 // Non-student staff with the Admissions permission (checked for /api/admissions in the auth middleware).
@@ -153,9 +153,13 @@ router.put("/:id", asyncHandler(async (req, res) => {
   res.json(await admission.populate(POPULATE));
 }));
 
+// Approving a pending application makes the student at once (enrolApplication): the account, the next
+// Student User ID, the batch or course and the admission fees. Rejecting keeps the application, with who
+// rejected it and when; no account, User ID or fee is made.
 router.post("/:id/review", adminOnly, asyncHandler(async (req, res) => {
   const { decision } = req.body;
   if (!["approved", "rejected"].includes(decision)) throw httpError(400, "Decision must be approved or rejected");
+  if (decision === "approved") return enrolApplication(req, res, "applied");
   const current = await loadAdmission(req);
   const admission = await Admission.findOneAndUpdate(
     { _id: current._id, organizationId: req.user.organizationId, status: "applied" },
@@ -163,6 +167,7 @@ router.post("/:id/review", adminOnly, asyncHandler(async (req, res) => {
     { new: true }
   ).populate(POPULATE);
   if (!admission) throw httpError(409, "Only a new application can be reviewed");
+  await logActivity(req.user._id, req.user.organizationId, "admission_rejected", `${admission.firstName} ${admission.lastName}`, req.ip);
   res.json(admission);
 }));
 
@@ -172,11 +177,12 @@ async function usernameFor(email) {
   return (await User.exists({ username: base })) ? `${base}${crypto.randomInt(1000, 10000)}` : base;
 }
 
-// Student, batch place, enquiry and application change together or not at all.
-// The first write claims the application, so of two simultaneous requests the
-// second waits, retries, and finds it already enrolled. Enrolling twice can't
-// make two users, and a failure leaves the application approved to try again.
-router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
+// Student, Student User ID, batch place, fees, enquiry and application change together or not at all.
+// The first write claims the application, so of two simultaneous requests the second waits, retries,
+// and finds it already enrolled. Enrolling twice can't make two users, and a failure leaves the
+// application as it was, with no User ID used up (the counter rolls back with the transaction).
+// `from`: "applied" when an admin approves, "approved" for applications approved before approval enrolled.
+async function enrolApplication(req, res, from) {
   const { organizationId, role } = req.user;
   const { _id: id } = await loadAdmission(req);
   const today = await getOrgToday(organizationId);
@@ -187,8 +193,8 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
     await session.withTransaction(async () => {
       enrolledIn = null; // a retried transaction starts again
       const admission = await Admission.findOneAndUpdate(
-        { _id: id, organizationId, isActive: true, status: "approved" },
-        { status: "enrolled" },
+        { _id: id, organizationId, isActive: true, status: from },
+        { status: "enrolled", ...(from === "applied" ? { reviewedBy: req.user._id, reviewedAt: new Date() } : {}) },
         { new: true, session }
       );
       if (!admission) {
@@ -259,16 +265,20 @@ router.post("/:id/enrol", adminOnly, asyncHandler(async (req, res) => {
 
   // Already enrolled: return the same student, never a new password.
   const existing = await Admission.findOne({ _id: id, organizationId }).populate(POPULATE);
-  if (existing?.status !== "enrolled") throw httpError(409, "Approve the application before enrolling");
+  if (existing?.status !== "enrolled") throw httpError(409, from === "applied" ? "Only a pending application can be approved" : "Approve the application before enrolling");
   const student = existing.studentId;
-  res.json({ admission: existing, student: { _id: student?._id, username: student?.username, name: personName(student) }, alreadyEnrolled: true });
-}));
+  return res.json({ admission: existing, student: { _id: student?._id, username: student?.username, userId: student?.userId, name: personName(student) }, alreadyEnrolled: true });
+}
+
+router.post("/:id/enrol", adminOnly, asyncHandler((req, res) => enrolApplication(req, res, "approved")));
 
 router.delete("/:id", adminOnly, asyncHandler(async (req, res) => {
   const admission = await loadAdmission(req);
   if (admission.status === "enrolled") throw httpError(409, "An enrolled application is the student's record and can't be removed");
+  // Archived, not erased: kept for the record, hidden from every list. No account or User ID is made.
   admission.isActive = false;
   await admission.save();
+  await logActivity(req.user._id, req.user.organizationId, "admission_deleted", `${admission.firstName} ${admission.lastName} (${admission.status})`, req.ip);
   res.json({ message: "Application removed" });
 }));
 
