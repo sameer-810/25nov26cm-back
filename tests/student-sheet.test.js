@@ -1,0 +1,149 @@
+// Students page Export Excel / Import Excel: the file comes back as updates to the same students,
+// matched by Record ID only. Nothing is created, and fees, attendance and admissions are untouched.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const ExcelJS = require("exceljs");
+const { startServer, makeClient, buildWorld } = require("./helpers");
+
+let server;
+let api;
+let w;
+
+const ok = async (promise, status = 200) => {
+  const res = await promise;
+  assert.equal(res.status, status, JSON.stringify(res.body));
+  return res.body;
+};
+const RID = "Record ID (do not edit)";
+
+async function exported(token = w.adminA) {
+  const res = await api.get("/api/students/export", { token });
+  assert.equal(res.status, 200, res.raw.toString());
+  assert.match(res.headers.get("content-type"), /spreadsheetml/);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(res.raw);
+  const sheet = book.worksheets[0];
+  const headers = sheet.getRow(1).values.slice(1);
+  const rows = [];
+  sheet.eachRow((r, n) => {
+    if (n === 1) return;
+    rows.push({ row: n, ...Object.fromEntries(headers.map((h, i) => [h, String(r.getCell(i + 1).value ?? "")])) });
+  });
+  return { headers, rows };
+}
+const send = (rows, dryRun, token = w.adminA) => api.post("/api/students/import", { token, body: { rows, dryRun } });
+const rowOf = (rows, student) => rows.find((r) => r[RID] === student.user._id);
+const profile = async (student) => (await ok(api.get(`/api/users/${student.user._id}`, { token: w.adminA })));
+const counts = async () => ({
+  students: (await ok(api.get("/api/students?status=all", { token: w.adminA }))).total,
+  invoices: (await ok(api.get("/api/fees/invoices", { token: w.adminA }))).length ?? null,
+  attendance: (await ok(api.get(`/api/attendance/org?userId=${w.s1.user._id}`, { token: w.adminA }))).length,
+});
+
+before(async () => {
+  server = await startServer();
+  api = makeClient(server.baseUrl);
+  w = await buildWorld(api);
+  await ok(api.post("/api/fees/invoices", { token: w.adminA, body: { studentId: w.s1.user._id, title: "Term fee", amountMinor: 100000, dueDate: "2099-06-01" } }), 201);
+  await ok(api.post("/api/attendance/mark-for-user", { token: w.adminA, body: { userId: w.s1.user._id, status: "present" } }), 201);
+});
+
+after(async () => {
+  if (server) await server.stop();
+});
+
+test("export lists every student of the organization with an unchanging Record ID", async () => {
+  const { headers, rows } = await exported();
+  for (const h of [RID, "Student User ID", "First Name", "Last Name", "Phone", "Education", "Status", "Course (read only)", "Batches (read only)"]) assert.ok(headers.includes(h), h);
+  assert.deepEqual(rows.map((r) => r[RID]).sort(), [w.s1.user._id, w.s2.user._id].sort(), "only this organization's students");
+  assert.ok(!headers.some((h) => /password|organization/i.test(h)));
+  assert.deepEqual((await exported()).rows.map((r) => r[RID]), rows.map((r) => r[RID]), "the same ids every time");
+  assert.equal((await api.get("/api/students/export", { token: w.s1.token })).status, 403);
+});
+
+test("name, phone, education and Student User ID changes update the same students, after a preview", async () => {
+  const before = await counts();
+  const { rows } = await exported();
+  const one = rowOf(rows, w.s1);
+  const two = rowOf(rows, w.s2);
+  Object.assign(one, { "First Name": "Rahul", "Last Name": "Shaikh", Phone: "9876500000", Education: "Graduate", "Student User ID": "AK1020X" });
+  Object.assign(two, { "Student WhatsApp": "+91 98765 11111", Address: "12 MG Road", role: "org_admin", organizationId: "000000000000000000000000", password: "x" });
+
+  const preview = await ok(send(rows, true));
+  assert.equal(preview.total, 2);
+  assert.equal(preview.valid, 2);
+  assert.equal(preview.changes.length, 2);
+  assert.deepEqual(preview.changes.find((c) => c.row === one.row).fields.sort(), ["Education", "First Name", "Last Name", "Phone", "Student User ID"].sort());
+  assert.equal((await profile(w.s1)).firstName, "Stu", "the preview saves nothing");
+
+  const done = await ok(send(rows, false));
+  assert.equal(done.updated, 2);
+  const s1 = await profile(w.s1);
+  assert.equal(s1.firstName, "Rahul");
+  assert.equal(s1.lastName, "Shaikh");
+  assert.equal(s1.phone, "9876500000");
+  assert.equal(s1.education, "Graduate");
+  assert.equal(s1.userId, "AK1020X");
+  const s2 = await profile(w.s2);
+  assert.equal(s2.studentWhatsapp, "+91 98765 11111");
+  assert.equal(s2.role, "student", "columns outside the sheet's list are ignored");
+  assert.equal(String(s2.organizationId._id || s2.organizationId), String(w.A.organization._id));
+
+  assert.deepEqual(await counts(), before, "no new students; fees and attendance unchanged");
+  // The student still signs in with the same credentials.
+  assert.equal((await api.get("/api/auth/me", { token: w.s1.token })).status, 200);
+  const logs = await ok(api.get("/api/activity-logs?action=student_sheet_updated", { token: w.adminA }));
+  const list = Array.isArray(logs) ? logs : logs.logs || logs.items || [];
+  assert.ok(list.some((l) => l.action === "student_sheet_updated" && /AK1020X/.test(l.details || "")), "logged");
+
+  // Changed again by the new ID's file: still the same student, found by Record ID.
+  const again = await exported();
+  assert.equal(rowOf(again.rows, w.s1)["Student User ID"], "AK1020X");
+  assert.equal((await ok(send(again.rows, true))).unchanged, 2);
+});
+
+test("empty cells never clear saved details", async () => {
+  const { rows } = await exported();
+  const one = rowOf(rows, w.s1);
+  for (const h of ["Phone", "Education", "First Name", "Student User ID"]) one[h] = "";
+  const done = await ok(send(rows, false));
+  assert.equal(done.updated, 0);
+  const s1 = await profile(w.s1);
+  assert.equal(s1.phone, "9876500000");
+  assert.equal(s1.userId, "AK1020X");
+});
+
+test("bad, unmatched and duplicate rows are each reported by row and reason", async () => {
+  const { rows } = await exported();
+  const one = rowOf(rows, w.s1);
+  const two = rowOf(rows, w.s2);
+  one.Phone = "call me";
+  two["Student User ID"] = "AK1020X"; // the ID row one keeps
+  const other = { row: 9, [RID]: (await exported(w.adminB)).rows[0][RID], "Student User ID": "B1", "First Name": "Bee", "Last Name": "X" };
+  const random = { row: 10, [RID]: "5f0000000000000000000000", "Student User ID": "", "First Name": "No", "Last Name": "One" };
+  const broken = { row: 11, [RID]: "AK1020X", "Student User ID": "", "First Name": "Bad", "Last Name": "Id" };
+  const repeat = { ...two, row: 12 };
+  const report = await ok(send([one, two, other, random, broken, repeat], true));
+  assert.equal(report.total, 6);
+  assert.match(report.failed.find((f) => f.row === one.row).message, /Phone "call me" is not a valid phone number/);
+  assert.match(report.failed.find((f) => f.row === 11).message, /Record ID "AK1020X" is not valid/);
+  assert.deepEqual(report.unmatched.map((u) => u.row).sort((a, b) => a - b), [9, 10], "another organization's student and an unknown id are not found");
+  assert.ok(report.duplicates.some((d) => d.row === 12 && /Same student as row/.test(d.reason)));
+  assert.ok(report.duplicates.some((d) => d.row === two.row && /AK1020X is also used in row/.test(d.reason)) || report.failed.some((f) => f.row === two.row && /AK1020X/.test(f.message)));
+
+  // A Student User ID already held by someone outside the sheet is refused.
+  const { rows: fresh } = await exported();
+  const lone = rowOf(fresh, w.s2);
+  lone["Student User ID"] = "AK1020X";
+  const clash = await ok(send([lone], true));
+  assert.match(clash.failed[0].message, /AK1020X is already used by Rahul Shaikh/);
+  assert.equal((await ok(api.get("/api/students?status=all", { token: w.adminB }))).total, 1, "the other organization's student is untouched");
+});
+
+test("a file without the exported columns is refused, and only staff who may edit students can import", async () => {
+  assert.equal((await send([{ row: 2, Name: "x" }], true)).status, 400);
+  assert.match((await send([{ row: 2, Name: "x" }], true)).body.message, /missing columns? Record ID/);
+  const { rows } = await exported();
+  assert.equal((await send(rows, true, w.teacher1.token)).status, 403);
+  assert.equal((await send(rows, true, w.s1.token)).status, 403);
+});

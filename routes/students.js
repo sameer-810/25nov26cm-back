@@ -13,6 +13,7 @@ const { assertOrgUsers } = require("../utils/refs");
 const { escapeRegex } = require("../utils/mcq/scope");
 const { batchScope } = require("../utils/academy/courseAccess");
 const { logActivity } = require("../utils/activityLogger");
+const { exportWorkbook, importStudentSheet } = require("../utils/academy/studentSheet");
 const { studentScope, assertDirectoryAccess, canAssignStudents, canEditStudents, assertVisibleStudents } = require("../utils/academy/studentAccess");
 
 const router = express.Router();
@@ -24,6 +25,21 @@ router.use(authMiddleware);
 
 // Course names compared loosely: "Mscit & Ai" is "MSCIT & AI". Letters and digits only, "&" read as "and".
 const courseKey = (text) => String(text || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+
+// Every course of the organization, and the courses one student is listed under: on the course, in a
+// batch of it, or with it typed on their record (an import) under the same name.
+async function courseLookup(organizationId) {
+  const courses = await Course.find({ organizationId }).select("title isActive").lean();
+  const titles = new Map(courses.map((c) => [String(c._id), c.title]));
+  const byKey = new Map(courses.filter((c) => c.isActive && courseKey(c.title)).map((c) => [courseKey(c.title), { _id: c._id, title: c.title }]));
+  const coursesOf = (s, own) => {
+    const ids = new Set([...(s.courseIds || []), ...own.map((b) => b.courseId)].filter(Boolean).map(String));
+    const typed = byKey.get(courseKey(s.course));
+    if (typed) ids.add(String(typed._id));
+    return [...ids].filter((id) => titles.has(id)).map((id) => ({ _id: id, title: titles.get(id) }));
+  };
+  return { titles, coursesOf };
+}
 
 const idParam = (value, label) => {
   if (!value) return null;
@@ -70,9 +86,7 @@ router.get("/", asyncHandler(async (req, res) => {
   }
   const batchId = idParam(req.query.batchId, "batch");
   if (batchId) and.push({ _id: { $in: await Batch.find({ _id: batchId, organizationId }).distinct("students") } });
-  const courses = await Course.find({ organizationId }).select("title isActive").lean();
-  const titles = new Map(courses.map((c) => [String(c._id), c.title]));
-  const byKey = new Map(courses.filter((c) => c.isActive && courseKey(c.title)).map((c) => [courseKey(c.title), { _id: c._id, title: c.title }]));
+  const { titles, coursesOf } = await courseLookup(organizationId);
   const courseId = idParam(req.query.courseId, "course");
   if (courseId) {
     // On the course, in a batch of it, or with it typed on their record (an import) under the same name.
@@ -103,14 +117,11 @@ router.get("/", asyncHandler(async (req, res) => {
   res.json({
     students: students.map((s) => {
       const own = batches.filter((b) => b.students.some((id) => String(id) === String(s._id)));
-      // The same courses the course filter finds the student under.
-      const ids = new Set([...(s.courseIds || []), ...own.map((b) => b.courseId)].filter(Boolean).map(String));
-      const typed = byKey.get(courseKey(s.course));
-      if (typed) ids.add(String(typed._id));
       return {
         ...s,
         courseIds: undefined,
-        courses: [...ids].filter((id) => titles.has(id)).map((id) => ({ _id: id, title: titles.get(id) })),
+        // The same courses the course filter finds the student under.
+        courses: coursesOf(s, own),
         teacher: s.assignedTeacher ? { _id: s.assignedTeacher._id, name: name(s.assignedTeacher) } : null,
         assignedTeacher: undefined,
         batches: own.map((b) => ({ _id: b._id, batchName: b.batchName })),
@@ -122,6 +133,23 @@ router.get("/", asyncHandler(async (req, res) => {
     canAssign: canAssignStudents(user),
     canEdit: canEditStudents(user),
   });
+}));
+
+// Every student this person can see, as an Excel file to edit and import back (utils/academy/studentSheet.js).
+router.get("/export", asyncHandler(async (req, res) => {
+  assertDirectoryAccess(req.user);
+  const { coursesOf } = await courseLookup(req.user.organizationId);
+  const book = await exportWorkbook(req.user, (s, own) => coursesOf(s, own).map((c) => c.title));
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", `attachment; filename="students-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+  await book.xlsx.write(res);
+  res.end();
+}));
+
+// The edited file back: updates existing students only, matched by Record ID. dryRun is the preview.
+router.post("/import", asyncHandler(async (req, res) => {
+  assertDirectoryAccess(req.user);
+  res.json(await importStudentSheet({ user: req.user, rows: req.body.rows, dryRun: req.body.dryRun !== false, ip: req.ip }));
 }));
 
 // Course, batch and teacher changes for one or many students. A student already in the batch, on the
