@@ -378,8 +378,15 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
     };
   });
 
+  // Counts for the summary cards: the same people, date and filters as the list. Pending and
+  // not-marked people count only in the total, so they are never taken as present, late or absent.
+  const tally = (status) => list.filter((m) => m.status === status).length;
+  const summary = { present: tally("present"), late: tally("late"), absent: tally("absent"), total: list.length, percentage: 0 };
+  if (summary.total) summary.percentage = Math.round(((summary.present + summary.late) / summary.total) * 100);
+
   return res.json({
     date: today,
+    summary,
     members: list,
     batches: batches.map((b) => ({ _id: b._id, batchName: b.batchName, courseId: b.courseId?._id || null, course: b.courseId?.title || "" })),
   });

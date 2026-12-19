@@ -316,7 +316,7 @@ describe("pages and drafts", () => {
   test("a teacher's draft can be saved through the normal route", async () => {
     const result = await ask(w.teacher1.token, reply({ action: { key: "mcq_question", path: "/api/users", values: { ...question, organizationId: "x", createdBy: "y" } } }));
     assert.equal(result.actions[0].path, "/api/mcq/questions");
-    assert.equal(result.actions[0].page.path, "/mcq/questions");
+    assert.equal(result.actions[0].page.path, "/mcq/tests");
     const values = draft(result);
     assert.equal(values.organizationId, undefined);
     assert.equal(values.createdBy, undefined);

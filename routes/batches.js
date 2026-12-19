@@ -19,8 +19,10 @@ router.use(authMiddleware);
 // Saving a batch: whoever manages batches, and a teacher for the batches they teach.
 const savesBatches = (req, _res, next) => next(canManageBatches(req.user) || req.user.role === "teacher" ? undefined : httpError(403, "Ask your admin for the Manage Batches permission"));
 const managesBatches = (req, _res, next) => next(canManageBatches(req.user) ? undefined : httpError(403, "Ask your admin for the Manage Batches permission"));
-const STAFF_VIEW = "firstName lastName email";
-const STUDENT_VIEW = "firstName lastName";
+// role and isActive let the page count only students still enrolled (a deactivated account stays in
+// the batch's list until someone edits the batch). Staff also see each student's User ID.
+const STAFF_VIEW = "firstName lastName email userId role isActive";
+const STUDENT_VIEW = "firstName lastName role isActive";
 const canSeeContacts = (role) => ["org_admin", "teacher", "manager"].includes(role);
 
 router.get("/", asyncHandler(async (req, res) => {
@@ -142,7 +144,12 @@ router.put("/:id", savesBatches, asyncHandler(async (req, res) => {
     [fields.courseId] = await assertInOrganization(Course, req.body.courseId, organizationId, "courseId");
   }
   if (req.body.students !== undefined) {
-    fields.students = await assertOrgUsers(req.body.students, organizationId, "students", { roles: ["student"] });
+    // Students already in the batch may stay even if their account was deactivated since, so the batch
+    // can still be saved; only students being added must be active.
+    const current = new Set(batch.students.map(String));
+    const sent = req.body.students === null || req.body.students === "" ? [] : (Array.isArray(req.body.students) ? req.body.students : [req.body.students]).map(String);
+    const kept = [...new Set(sent.filter((id) => current.has(id)))];
+    fields.students = [...kept, ...await assertOrgUsers(sent.filter((id) => !current.has(id)), organizationId, "students", { roles: ["student"] })];
   }
   const before = batch.students.map(String);
   Object.assign(batch, fields);

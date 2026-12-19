@@ -9,7 +9,7 @@ async function mcqProgress(organizationId, studentId, { from = "", to = "", forS
     .populate("testId", "title startDate endDate status publishRule resultsPublished isDeleted")
     .sort({ assignedAt: -1 }).limit(500).lean();
   const attempts = await McqAttempt.find({ organizationId, studentId })
-    .select("testId score totalMarks startedAt submittedAt").sort({ startedAt: -1 }).limit(1000).lean();
+    .select("testId score totalMarks startedAt submittedAt answers.isCorrect answers.selectedAnswer").sort({ startedAt: -1 }).limit(1000).lean();
   const inRange = (date) => (!from || date >= from) && (!to || date <= to);
   const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 
@@ -26,7 +26,14 @@ async function mcqProgress(organizationId, studentId, { from = "", to = "", forS
       lastAttemptAt: mine[0]?.startedAt || null,
       ...(best && visible ? { score: best.score, totalMarks: best.totalMarks, percentage: best.totalMarks ? Math.round((best.score / best.totalMarks) * 100) : 0 } : {}),
       ...(best && !visible ? { result: "not published yet" } : {}),
-      history: visible ? submitted.map((t) => ({ submittedAt: t.submittedAt, score: t.score, totalMarks: t.totalMarks })) : [],
+      // Every submitted attempt, kept for good (the MCQ module's own lists drop results after six months).
+      history: visible ? submitted.map((t) => ({
+        attemptId: t._id, submittedAt: t.submittedAt, score: t.score, totalMarks: t.totalMarks,
+        percentage: t.totalMarks ? Math.round((t.score / t.totalMarks) * 100) : 0,
+        totalQuestions: (t.answers || []).length,
+        correct: (t.answers || []).filter((x) => x.isCorrect).length,
+        incorrect: (t.answers || []).filter((x) => x.selectedAnswer !== null && !x.isCorrect).length,
+      })) : [],
     };
   });
   const count = (state) => tests.filter((t) => t.state === state).length;

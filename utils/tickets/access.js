@@ -6,30 +6,28 @@ const TicketGroup = require("../../models/TicketGroup");
 const { asyncHandler } = require("../../middleware/errorHandler");
 const { httpError } = require("../identity");
 const { teamMemberIds } = require("../team");
-const { can } = require("../permissions");
 
 const isAdmin = (user) => user.role === "org_admin";
 
 // Applied to every ticket route. The existing auth middleware does not enforce
 // forced password changes or deactivated organizations, so they are checked here.
 // Tickets belong to each organization; the superadmin only manages organizations.
-// Every member may use Tickets (there is no on/off switch); which tickets they see is visibilityFilter.
+// Everyone except students may use Tickets (there is no on/off switch); which tickets they see is visibilityFilter.
 const requireTicketAccess = asyncHandler(async (req, _res, next) => {
   if (req.user.role === "superadmin") throw httpError(403, "Tickets belong to each organization");
+  if (req.user.role === "student") throw httpError(403, "Tickets are not available to students");
   if (req.user.mustChangePassword) throw httpError(403, "Change your password first");
   const org = await Organization.findById(req.user.organizationId).select("isActive").lean();
   if (!org || !org.isActive) throw httpError(403, "Your organization is not active");
   next();
 });
 
-// Who can be handed tickets: active staff, and "member" accounts their admin gave Work Assigned Tickets.
-// Students only raise their own.
+// Who can be handed tickets: every active non-student account. Students have no Tickets at all.
 const ASSIGNEE_ROLES = ["org_admin", "manager", "teacher", "employee", "member"];
 // The fields `worksTickets` reads, for queries that load another person.
 const WORK_FIELDS = "role access toolAccess revokedAccess";
-// Raising and following one's own tickets needs nothing. Working tickets (being assigned one, a group's
-// queue) is part of a staff role; a Member account needs the ticketWork permission for it.
-const worksTickets = (user) => user.role !== "student" && (user.role !== "member" || can(user, "ticketWork"));
+// Every non-student account raises tickets and works the ones assigned or routed to them.
+const worksTickets = (user) => user.role !== "student";
 
 const requireAdmin = (req, _res, next) => next(isAdmin(req.user) ? undefined : httpError(403, "Access denied"));
 
@@ -38,8 +36,7 @@ const targetOrg = (req) => req.user.organizationId;
 // What this user can do, resolved once per request. A manager's team is the employees
 // they supervise (utils/team.js); they see and work those people's tickets.
 async function ticketContext(user) {
-  // A student, or a Member without Work Assigned Tickets, only follows their own tickets:
-  // never an agent, whatever group lists them or whoever assigned them a ticket.
+  // A student is never an agent, whatever group lists them or whoever assigned them a ticket.
   if (!worksTickets(user)) return { groupIds: [], admin: false, teamIds: [], works: false };
   const groups = await TicketGroup.find({
     organizationId: user.organizationId,
@@ -89,13 +86,12 @@ async function assertNoStudents(ids, what) {
   return ids;
 }
 
-// For people who will work tickets (group members and leads, a category's agent): no students,
-// and no Member account without Work Assigned Tickets.
+// For people who will work tickets (group members and leads, a category's agent): no students.
 async function assertWorkers(ids, what) {
   await assertNoStudents(ids, what);
   const list = (Array.isArray(ids) ? ids : [ids]).filter(Boolean);
   const people = list.length ? await User.find({ _id: { $in: list } }).select(WORK_FIELDS).lean() : [];
-  if (people.some((p) => !worksTickets(p))) throw httpError(400, `Members need Work Assigned Tickets to be ${what}`);
+  if (people.some((p) => !worksTickets(p))) throw httpError(400, `Students can't be ${what}`);
   return ids;
 }
 

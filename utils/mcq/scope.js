@@ -141,6 +141,22 @@ function getDateFilter(period) {
   return { start, end };
 }
 
+// Results stay in the MCQ module's lists for six months after submission. An exact instant, so it is the
+// same in every time zone. The student's profile keeps every result (getStudentDetail, permanent).
+const RESULT_VISIBLE_MONTHS = 6;
+function resultsVisibleSince(now = new Date()) {
+  const since = new Date(now);
+  since.setMonth(since.getMonth() - RESULT_VISIBLE_MONTHS);
+  return since;
+}
+
+// submittedAt condition for the module's active lists: submitted within six months and within the chosen period.
+function activeSubmittedFilter(period) {
+  const since = resultsVisibleSince();
+  const range = getDateFilter(period);
+  return { $gte: range && range.start > since ? range.start : since, ...(range ? { $lte: range.end } : {}) };
+}
+
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -152,6 +168,9 @@ function parsePaging(query, defaultLimit = 20, maxLimit = 100) {
 }
 
 module.exports = {
+  RESULT_VISIBLE_MONTHS,
+  resultsVisibleSince,
+  activeSubmittedFilter,
   ADMIN_ROLES,
   STAFF_ROLES,
   TAKER_ROLES,

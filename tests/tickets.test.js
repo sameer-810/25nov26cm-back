@@ -1,7 +1,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
-const { startServer, makeClient, buildWorld, createUser, hasCloudinary } = require("./helpers");
+const { startServer, makeClient, buildWorld, addRequesters, createUser, hasCloudinary } = require("./helpers");
 
 let server;
 let api;
@@ -21,7 +21,7 @@ const TARGETS = {
 before(async () => {
   server = await startServer({ SMTP_HOST: "json", MAIL_FROM: "support@example.test" });
   api = makeClient(server.baseUrl);
-  w = await buildWorld(api);
+  w = await addRequesters(api, await buildWorld(api));
   await mongoose.connect(server.uri);
   Ticket = require("../models/Ticket");
   Notification = require("../models/Notification");
@@ -45,7 +45,7 @@ const makeGroup = (token, fields) => ok(api.post("/api/tickets/settings/groups",
 
 describe("ticket numbers", () => {
   test("numbers are readable, per organization and unique under load", async () => {
-    const first = await raise(w.s1.token);
+    const first = await raise(w.r1.token);
     assert.match(first.ticketKey, /^TKT-\d{6}$/);
     const created = await Promise.all(Array.from({ length: 100 }, (_, i) => raise(w.e1.token, { subject: `Load ${i}` })));
     const numbers = created.map((t) => t.number);
@@ -55,38 +55,49 @@ describe("ticket numbers", () => {
   });
 
   test("missing subject and bad enums are refused", async () => {
-    assert.equal((await api.post("/api/tickets", { token: w.s1.token, body: { description: "x" } })).status, 400);
-    assert.equal((await api.post("/api/tickets", { token: w.s1.token, body: { subject: "x", description: "y", priority: "banana" } })).status, 400);
+    assert.equal((await api.post("/api/tickets", { token: w.r1.token, body: { description: "x" } })).status, 400);
+    assert.equal((await api.post("/api/tickets", { token: w.r1.token, body: { subject: "x", description: "y", priority: "banana" } })).status, 400);
   });
 });
 
 describe("access", () => {
   let ticket;
-  before(async () => { ticket = await raise(w.s1.token, { subject: "Private to s1" }); });
+  before(async () => { ticket = await raise(w.r1.token, { subject: "Private to r1" }); });
 
   test("another organization can neither read nor list a ticket", async () => {
     assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.adminB })).status, 404);
-    assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.studentB.token })).status, 404);
+    assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.rB.token })).status, 404);
     const list = await ok(api.get("/api/tickets?q=Private", { token: w.adminB }));
     assert.equal(list.total, 0);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminB, body: { body: "hi" } })).status, 404);
   });
 
   test("a filter parameter can't widen what a user sees", async () => {
-    const asOther = await ok(api.get(`/api/tickets?requesterId=${w.s1.user._id}&organizationId=${ticket.organizationId}`, { token: w.s2.token }));
+    const asOther = await ok(api.get(`/api/tickets?requesterId=${w.r1.user._id}&organizationId=${ticket.organizationId}`, { token: w.r2.token }));
     assert.equal(asOther.total, 0);
-    assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.s2.token })).status, 404);
+    assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.r2.token })).status, 404);
     assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.teacher1.token })).status, 404);
   });
 
-  test("students can't manage, assign, archive or configure", async () => {
-    const t = w.s1.token;
+  test("a requester can't manage, assign, archive or configure", async () => {
+    const t = w.r1.token;
     assert.equal((await api.post(`/api/tickets/${ticket._id}/status`, { token: t, body: { status: "resolved" } })).status, 403);
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/assign`, { token: t, body: { agentId: w.s1.user._id } })).status, 403);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/assign`, { token: t, body: { agentId: w.r1.user._id } })).status, 403);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/archive`, { token: t })).status, 403);
     assert.equal((await api.put(`/api/tickets/${ticket._id}`, { token: t, body: { priority: "urgent" } })).status, 403);
     assert.equal((await api.get("/api/tickets/settings/config", { token: t })).status, 403);
     assert.equal((await api.get("/api/tickets/reports/summary", { token: t })).status, 403);
+  });
+
+  test("students have no Tickets: listing and raising are refused", async () => {
+    for (const student of [w.s1, w.studentB]) {
+      const list = await api.get("/api/tickets", { token: student.token });
+      assert.equal(list.status, 403);
+      assert.equal(list.body.message, "Tickets are not available to students");
+      const raised = await api.post("/api/tickets", { token: student.token, body: { subject: "x", description: "y" } });
+      assert.equal(raised.status, 403);
+      assert.equal(raised.body.message, "Tickets are not available to students");
+    }
   });
 
   test("a superadmin has no tickets: each organization's are its own", async () => {
@@ -97,11 +108,11 @@ describe("access", () => {
 
   test("a requester never sees internal notes", async () => {
     await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminA, body: { body: "secret note", isNote: true } }), 201);
-    const asRequester = await ok(api.get(`/api/tickets/${ticket._id}`, { token: w.s1.token }));
+    const asRequester = await ok(api.get(`/api/tickets/${ticket._id}`, { token: w.r1.token }));
     assert.ok(!JSON.stringify(asRequester.events).includes("secret note"));
     const asAdmin = await ok(api.get(`/api/tickets/${ticket._id}`, { token: w.adminA }));
     assert.ok(JSON.stringify(asAdmin.events).includes("secret note"));
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/replies`, { token: w.s1.token, body: { body: "x", isNote: true } })).status, 403);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/replies`, { token: w.r1.token, body: { body: "x", isNote: true } })).status, 403);
   });
 
   test("a manager sees and works their team's tickets", async () => {
@@ -113,11 +124,11 @@ describe("access", () => {
   });
 
   test("forced password change is blocked; an old Tickets feature switch no longer turns Tickets off", async () => {
-    const pending = await createUser(api, w.adminA, { username: `fp${w.tag}`, firstName: "F", lastName: "P", role: "student", mustChangePassword: true });
+    const pending = await createUser(api, w.adminA, { username: `fp${w.tag}`, firstName: "F", lastName: "P", role: "member", mustChangePassword: true });
     assert.equal((await api.get("/api/tickets", { token: pending.token })).status, 403);
     await ok(api.patch("/api/organizations/my/features", { token: w.adminB, body: { features: { tickets: false } } }));
     assert.equal((await api.get("/api/tickets", { token: w.adminB })).status, 200, "Tickets are compulsory");
-    assert.equal((await api.get("/api/tickets", { token: w.studentB.token })).status, 200);
+    assert.equal((await api.get("/api/tickets", { token: w.rB.token })).status, 200);
     await ok(api.patch("/api/organizations/my/features", { token: w.adminB, body: { features: { tickets: true } } }));
   });
 });
@@ -130,7 +141,7 @@ describe("assignment", () => {
     const login_ = cats.find((c) => c.name === "Login and Authentication");
     await ok(api.put(`/api/tickets/settings/categories/${login_._id}`, { token: w.adminA, body: { groupId: group._id } }));
 
-    const ticket = await raise(w.s1.token, { categoryId: login_._id });
+    const ticket = await raise(w.r1.token, { categoryId: login_._id });
     assert.equal(ticket.groupId, group._id);
 
     const asAgent = await ok(api.get(`/api/tickets/${ticket._id}`, { token: w.teacher1.token }));
@@ -143,15 +154,11 @@ describe("assignment", () => {
     assert.equal(events.filter((e) => e.kind === "assignment").length, 2);
   });
 
-  test("a member account with Work Assigned Tickets can be picked when raising and works the ticket; students can't be picked", async () => {
+  test("a member account can be picked when raising and works the ticket with no switch; students can't be picked", async () => {
     const member = await createUser(api, w.adminA, { username: `mem${w.tag}`, firstName: "Mem", lastName: "Ber", role: "member", memberAccess: { mcq: true } }, { tools: false });
-    const pickable = async () => (await ok(api.get("/api/tickets/meta", { token: w.teacher1.token }))).assignees.map((p) => p._id);
-    assert.ok(!(await pickable()).includes(member.user._id), "not without the permission");
-    assert.equal((await api.post("/api/tickets", { token: w.teacher1.token, body: { subject: "X", description: "Y", agentId: member.user._id } })).status, 400);
-    await ok(api.put(`/api/users/${member.user._id}`, { token: w.adminA, body: { access: ["academy", "mcq", "communication", "ticketWork"] } }));
-    const ids = await pickable();
-    assert.ok(ids.includes(member.user._id));
-    assert.ok(!ids.includes(w.s1.user._id));
+    const ids = (await ok(api.get("/api/tickets/meta", { token: w.teacher1.token }))).assignees.map((p) => p._id);
+    assert.ok(ids.includes(member.user._id), "a member is pickable without any permission switch");
+    assert.ok(!ids.includes(w.s1.user._id) && !ids.includes(w.s2.user._id), "students never are");
 
     const ticket = await raise(w.teacher1.token, { subject: "Projector", agentId: member.user._id });
     assert.equal(ticket.agentId, member.user._id);
@@ -163,7 +170,7 @@ describe("assignment", () => {
   });
 
   test("an agent from another organization is refused", async () => {
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/assign`, { token: w.adminA, body: { agentId: w.e1.user._id } })).status, 400);
   });
 
@@ -179,29 +186,29 @@ describe("assignment", () => {
 
 describe("lifecycle", () => {
   test("invalid moves are refused and reopening works", async () => {
-    const ticket = await raise(w.s2.token);
+    const ticket = await raise(w.r2.token);
     const set = (status) => api.post(`/api/tickets/${ticket._id}/status`, { token: w.adminA, body: { status } });
     await ok(set("closed"));
     assert.equal((await set("resolved")).status, 400);
     assert.equal((await set("pending")).status, 400);
     assert.equal((await set("nonsense")).status, 400);
-    const reopened = await ok(api.post(`/api/tickets/${ticket._id}/reopen`, { token: w.s2.token }));
+    const reopened = await ok(api.post(`/api/tickets/${ticket._id}/reopen`, { token: w.r2.token }));
     assert.equal(reopened.statusType, "open");
     assert.equal(reopened.reopenCount, 1);
     assert.equal(reopened.closedAt, undefined);
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/reopen`, { token: w.s2.token })).status, 400);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/reopen`, { token: w.r2.token })).status, 400);
   });
 
   test("a requester's reply moves a pending ticket back to open", async () => {
-    const ticket = await raise(w.s2.token);
+    const ticket = await raise(w.r2.token);
     await ok(api.post(`/api/tickets/${ticket._id}/status`, { token: w.adminA, body: { status: "awaiting_user" } }));
-    await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.s2.token, body: { body: "Here it is" } }), 201);
+    await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.r2.token, body: { body: "Here it is" } }), 201);
     assert.equal((await Ticket.findById(ticket._id)).status, "open");
   });
 
   test("first response is recorded only for an agent's public reply", async () => {
-    const ticket = await raise(w.s2.token);
-    await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.s2.token, body: { body: "Any news?" } }), 201);
+    const ticket = await raise(w.r2.token);
+    await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.r2.token, body: { body: "Any news?" } }), 201);
     await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminA, body: { body: "note", isNote: true } }), 201);
     assert.equal((await Ticket.findById(ticket._id)).firstResponseAt, undefined);
     await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminA, body: { body: "Looking" } }), 201);
@@ -209,8 +216,8 @@ describe("lifecycle", () => {
   });
 
   test("a parent can't close before its children", async () => {
-    const parent = await raise(w.s1.token, { subject: "Parent" });
-    const child = await raise(w.s1.token, { subject: "Child" });
+    const parent = await raise(w.r1.token, { subject: "Parent" });
+    const child = await raise(w.r1.token, { subject: "Child" });
     await ok(api.put(`/api/tickets/${child._id}`, { token: w.adminA, body: { parentId: parent._id } }));
     assert.equal((await api.post(`/api/tickets/${parent._id}/status`, { token: w.adminA, body: { status: "closed" } })).status, 400);
     await ok(api.post(`/api/tickets/${child._id}/status`, { token: w.adminA, body: { status: "closed" } }));
@@ -218,8 +225,8 @@ describe("lifecycle", () => {
   });
 
   test("related tickets link both ways, but not across organizations", async () => {
-    const a = await raise(w.s1.token);
-    const b = await raise(w.s1.token);
+    const a = await raise(w.r1.token);
+    const b = await raise(w.r1.token);
     const foreign = await raise(w.e1.token);
     await ok(api.post(`/api/tickets/${a._id}/related`, { token: w.adminA, body: { ticketId: b._id } }), 201);
     assert.equal((await Ticket.findById(b._id)).relatedIds.length, 1);
@@ -227,7 +234,7 @@ describe("lifecycle", () => {
   });
 
   test("archived tickets leave the default list", async () => {
-    const ticket = await raise(w.s1.token, { subject: "Archive me zz" });
+    const ticket = await raise(w.r1.token, { subject: "Archive me zz" });
     await ok(api.post(`/api/tickets/${ticket._id}/archive`, { token: w.adminA }));
     assert.equal((await ok(api.get("/api/tickets?q=Archive me zz", { token: w.adminA }))).total, 0);
     assert.equal((await ok(api.get("/api/tickets?q=Archive me zz&archived=true", { token: w.adminA }))).total, 1);
@@ -235,7 +242,7 @@ describe("lifecycle", () => {
 
   test("the priority matrix sets priority when enabled", async () => {
     await ok(api.put("/api/tickets/settings/config", { token: w.adminB, body: { matrixEnabled: true, priorityMatrix: { high_high: "urgent" } } }));
-    const ticket = await raise(w.studentB.token, { urgency: "high", impact: "high", priority: "low" });
+    const ticket = await raise(w.rB.token, { urgency: "high", impact: "high", priority: "low" });
     assert.equal(ticket.priority, "urgent");
   });
 
@@ -299,7 +306,7 @@ describe("SLA and automation", () => {
   test("a breach escalates to the policy's group", async () => {
     const escalation = await makeGroup(w.adminA, { name: "Escalations", memberIds: [w.teacher2.user._id] });
     await ok(api.post("/api/tickets/settings/sla-policies", { token: w.adminA, body: { name: "Esc", isDefault: true, targets: TARGETS, escalateToGroupId: escalation._id } }), 201);
-    const ticket = await raise(w.s1.token, { priority: "urgent" });
+    const ticket = await raise(w.r1.token, { priority: "urgent" });
     await Ticket.updateOne({ _id: ticket._id }, { $set: { "sla.firstResponseDueAt": new Date(Date.now() - 60000) } });
     await runTicketSla();
     assert.equal(String((await Ticket.findById(ticket._id)).groupId), escalation._id);
@@ -329,9 +336,9 @@ describe("SLA and automation", () => {
 
 describe("notifications and reports", () => {
   test("one in-app notification and one email per recipient, with delivery records", async () => {
-    const ticket = await raise(w.s1.token, { subject: "Notify once" });
+    const ticket = await raise(w.r1.token, { subject: "Notify once" });
     await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminA, body: { body: "On it" } }), 201);
-    const rows = await TicketDelivery.find({ ticketId: ticket._id, userId: w.s1.user._id }).lean();
+    const rows = await TicketDelivery.find({ ticketId: ticket._id, userId: w.r1.user._id }).lean();
     assert.deepEqual(rows.map((r) => r.status), rows.map(() => "sent"));
     // The requester's own new ticket is confirmed by email only; every later event goes both ways.
     const received = rows.filter((r) => r.deliveryKey.includes(":received:"));
@@ -344,10 +351,10 @@ describe("notifications and reports", () => {
 
   test("reports reflect real tickets and stay inside the organization", async () => {
     const before_ = await ok(api.get("/api/tickets/reports/summary", { token: w.adminB }));
-    await raise(w.studentB.token, { priority: "high" });
+    await raise(w.rB.token, { priority: "high" });
     const after_ = await ok(api.get("/api/tickets/reports/summary", { token: w.adminB }));
     assert.equal(after_.total, before_.total + 1);
-    assert.equal(after_.total, await Ticket.countDocuments({ organizationId: (await Ticket.findOne({ requesterId: w.studentB.user._id })).organizationId, isArchived: false }));
+    assert.equal(after_.total, await Ticket.countDocuments({ organizationId: (await Ticket.findOne({ requesterId: w.rB.user._id })).organizationId, isArchived: false }));
     assert.ok(after_.byPriority.some((p) => p._id === "high"));
     assert.equal((await api.get("/api/tickets/reports/summary", { token: w.superToken })).status, 403);
   });
@@ -358,7 +365,7 @@ describe("notifications and reports", () => {
   });
 
   test("CSV export neutralises spreadsheet formulas", async () => {
-    await raise(w.studentB.token, { subject: "=HYPERLINK(1)" });
+    await raise(w.rB.token, { subject: "=HYPERLINK(1)" });
     const res = await api.get("/api/tickets/reports/export", { token: w.adminB });
     assert.equal(res.status, 200);
     const text = res.raw.toString("utf8");
@@ -378,7 +385,7 @@ describe("notifications and reports", () => {
 describe("attachments", { skip: !hasCloudinary() }, () => {
   test("attachments are stored privately and follow timeline visibility", async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     const form = new FormData();
     form.append("body", "note with file");
     form.append("isNote", "true");
@@ -386,16 +393,16 @@ describe("attachments", { skip: !hasCloudinary() }, () => {
     const event = await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminA, form }), 201);
     const id = event.attachments[0]._id;
     assert.equal((await api.get(`/api/tickets/${ticket._id}/attachments/${id}`, { token: w.adminA })).status, 200);
-    assert.equal((await api.get(`/api/tickets/${ticket._id}/attachments/${id}`, { token: w.s1.token })).status, 404);
+    assert.equal((await api.get(`/api/tickets/${ticket._id}/attachments/${id}`, { token: w.r1.token })).status, 404);
     const { events } = await ok(api.get(`/api/tickets/${ticket._id}`, { token: w.adminA }));
     assert.ok(!JSON.stringify(events).includes("publicId"));
   });
 
   test("a file whose content doesn't match its type is refused", async () => {
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     const form = new FormData();
     form.append("body", "bad");
     form.append("files", new Blob(["not a png"], { type: "image/png" }), "shot.png");
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/replies`, { token: w.s1.token, form })).status, 400);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/replies`, { token: w.r1.token, form })).status, 400);
   });
 });

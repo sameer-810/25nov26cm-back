@@ -344,7 +344,7 @@ describe("Roles, member permissions and member tickets", () => {
     assert.equal((await api.put(`/api/users/${_id}`, { token: w.adminA, body: { role: "member" } })).status, 200, "back to Member");
   });
 
-  test("a Member raises and follows their own tickets, can't see others', and works only tickets assigned to them", async () => {
+  test("a Member raises and follows their own tickets, can't see others', and works tickets assigned to them", async () => {
     const created = await newUser(w.adminA, { role: "member", access: [] });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const token = await signIn(created.body.user);
@@ -365,12 +365,13 @@ describe("Roles, member permissions and member tickets", () => {
     assert.ok((await api.post(`/api/tickets/${otherId}/status`, { token, body: { status: "in_progress" } })).status >= 400);
     assert.equal((await api.post(`/api/tickets/${myTicket._id}/replies`, { token, body: { body: "Still broken" } })).status, 201);
 
-    // Basic access is not ticket work: without Work Assigned Tickets the member can't be handed one.
-    assert.equal((await api.post(`/api/tickets/${otherId}/assign`, { token: w.adminA, body: { agentId: created.body.user._id } })).status, 400);
+    // Every non-student works the tickets handed to them: a Member needs no switch to be assigned one.
+    assert.equal((await api.post(`/api/tickets/${otherId}/assign`, { token: w.adminA, body: { agentId: created.body.user._id } })).status, 200);
+    assert.equal((await api.get(`/api/tickets/${otherId}`, { token })).status, 200, "the assigned ticket now opens");
     assert.equal((await api.get(`/api/tickets/${myTicket._id}`, { token: w.adminA })).status, 200, "the admin sees every ticket");
   });
 
-  test("Work Assigned Tickets: only an admin grants it, only to Members; it opens assigned tickets and nothing more", async () => {
+  test("Work Assigned Tickets is retired: a Member works assigned tickets with no switch, and nothing more", async () => {
     const created = await newUser(w.adminA, { role: "member", access: [] });
     const id = created.body.user._id;
     const token = await signIn(created.body.user);
@@ -379,17 +380,17 @@ describe("Roles, member permissions and member tickets", () => {
     const unrelated = await raise(w.teacher2.token);
 
     const listed = (await api.get(`/api/tool-access/permissions/${id}`, { token: w.adminA })).body.permissions;
-    assert.ok(listed.some((p) => p.key === "ticketWork" && p.available && !p.on), "offered on Edit Member, off by default");
+    assert.ok(!listed.some((p) => p.key === "ticketWork"), "no longer offered on Edit Member");
     const teacherListed = (await api.get(`/api/tool-access/permissions/${w.teacher1.user._id}`, { token: w.adminA })).body.permissions;
-    assert.ok(!teacherListed.some((p) => p.key === "ticketWork"), "staff roles work tickets by role, no switch");
-    assert.equal((await api.put(`/api/users/${w.teacher1.user._id}`, { token: w.adminA, body: { access: ["communication", "ticketWork"] } })).status, 400);
-    assert.ok((await api.put(`/api/users/${id}`, { token: w.teacher1.token, body: { access: ["communication", "ticketWork"] } })).status >= 400, "only an admin grants it");
+    assert.ok(!teacherListed.some((p) => p.key === "ticketWork"));
+    const saved = await api.put(`/api/users/${id}`, { token: w.adminA, body: { access: ["communication", "ticketWork"] } });
+    assert.equal(saved.status, 200, "a list still carrying the retired switch is accepted");
+    assert.notEqual((await me(token)).ticketWork, true, "and the switch is ignored");
+    assert.ok(!(await api.get(`/api/tool-access/permissions/${id}`, { token: w.adminA })).body.permissions.some((p) => p.key === "ticketWork"));
+    assert.equal((await me(token)).tickets, true);
     const group = await api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: `Desk ${w.tag}`, memberIds: [id] } });
-    assert.equal(group.status, 400, "nor can the member join a ticket group without it");
+    assert.equal(group.status, 201, "a member can join a ticket group");
 
-    const granted = await api.put(`/api/users/${id}`, { token: w.adminA, body: { access: ["communication", "ticketWork"] } });
-    assert.equal(granted.status, 200, JSON.stringify(granted.body));
-    assert.equal((await me(token)).ticketWork, true);
     assert.equal((await api.post(`/api/tickets/${assigned}/assign`, { token: w.adminA, body: { agentId: id } })).status, 200);
     assert.equal((await api.get(`/api/tickets/${assigned}`, { token })).status, 200, "an assigned ticket opens");
     assert.equal((await api.post(`/api/tickets/${assigned}/replies`, { token, body: { body: "On it" } })).status, 201);
@@ -398,9 +399,9 @@ describe("Roles, member permissions and member tickets", () => {
     assert.ok((await api.post(`/api/tickets/${unrelated}/status`, { token, body: { status: "in_progress" } })).status >= 400);
     assert.equal((await api.post(`/api/tickets/${unrelated}/assign`, { token, body: { agentId: id } })).status >= 400, true, "can't take tickets for themselves");
 
-    // Taken away again: the assigned ticket closes to them at once, and their own tickets still work.
+    // Clearing every switch doesn't take ticket work away: it comes with the account, not a switch.
     assert.equal((await api.put(`/api/users/${id}`, { token: w.adminA, body: { access: [] } })).status, 200);
-    assert.equal((await api.get(`/api/tickets/${assigned}`, { token })).status, 404);
+    assert.equal((await api.get(`/api/tickets/${assigned}`, { token })).status, 200);
     const own = await raise(token);
     assert.equal((await api.get(`/api/tickets/${own}`, { token })).status, 200);
   });

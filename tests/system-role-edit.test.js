@@ -21,9 +21,11 @@ const me = async (token) => (await api.get("/api/auth/me", { token })).body.perm
 const edit = (token, name, body) => api.put(`/api/roles/system/${name}`, { token, body });
 const listed = async (token, name) => (await api.get("/api/roles", { token })).body.find((r) => r.roleName === name);
 
-test("only an admin edits Manager or Employee, and only those two", async () => {
+test("only an admin edits Manager, Employee, Teacher or Student, and only those", async () => {
   assert.equal((await edit(w.manager.token, "employee", { permissions: ["attendance"] })).status, 403);
-  assert.equal((await edit(w.adminC, "teacher", { permissions: ["attendance"] })).status, 403);
+  assert.equal((await edit(w.teacher1.token, "student", { permissions: ["attendance"] })).status, 403);
+  assert.equal((await edit(w.adminC, "org_admin", { permissions: ["attendance"] })).status, 403);
+  assert.equal((await edit(w.adminC, "member", { permissions: ["attendance"] })).status, 403);
   assert.equal((await edit(w.adminC, "employee", { permissions: ["nope"] })).status, 400);
   assert.equal((await edit(w.adminC, "employee", {})).status, 400);
 });
@@ -47,4 +49,29 @@ test("editing Employee updates holders and new members, in this organization onl
   assert.equal(reset.status, 200);
   assert.equal((await me(w.e1.token)).attendance, true);
   assert.equal((await listed(w.adminC, "employee")).edited, false);
+});
+
+test("Teacher and Student can be edited the same way, holders update at once, and reset restores them", async () => {
+  assert.equal((await listed(w.adminA, "teacher")).editable, true);
+  assert.equal((await listed(w.adminA, "student")).editable, true);
+  assert.equal((await me(w.teacher1.token)).mcq, true);
+  const teacherKeys = (await listed(w.adminA, "teacher")).permissionKeys.filter((k) => k !== "mcq");
+  const t = await edit(w.adminA, "teacher", { permissions: teacherKeys });
+  assert.equal(t.status, 200, JSON.stringify(t.body));
+  assert.equal((await me(w.teacher1.token)).mcq, false, "a teacher loses MCQ at once");
+  assert.equal((await me(w.teacher2.token)).mcq, false);
+  assert.equal((await me(w.s1.token)).mcq, true, "students are untouched");
+
+  assert.equal((await me(w.s1.token)).fees, true);
+  const studentKeys = (await listed(w.adminA, "student")).permissionKeys.filter((k) => k !== "fees");
+  await edit(w.adminA, "student", { permissions: studentKeys });
+  assert.equal((await me(w.s1.token)).fees, false, "a student loses Fees at once");
+  assert.equal((await api.get("/api/fees/invoices", { token: w.s1.token })).status, 403);
+  assert.equal((await me(w.studentB.token)).fees, true, "another organization's students are untouched");
+
+  await edit(w.adminA, "teacher", { reset: true });
+  await edit(w.adminA, "student", { reset: true });
+  assert.equal((await me(w.teacher1.token)).mcq, true);
+  assert.equal((await me(w.s1.token)).fees, true);
+  assert.equal((await listed(w.adminA, "student")).edited, false);
 });

@@ -1,8 +1,9 @@
+const mongoose = require("mongoose");
 const User = require("../../models/User");
 const McqTest = require("../../models/McqTest");
 const McqAttempt = require("../../models/McqAttempt");
 const McqTestAssignment = require("../../models/McqTestAssignment");
-const { STAFF_ROLES, TAKER_ROLES, fullName, getDateFilter, accessibleTestIds, isAdmin } = require("./scope");
+const { STAFF_ROLES, TAKER_ROLES, fullName, getDateFilter, activeSubmittedFilter, accessibleTestIds, isAdmin } = require("./scope");
 
 const pct = (score, total) => (total > 0 ? ((score || 0) / total) * 100 : 0);
 
@@ -27,30 +28,29 @@ async function getStats(organizationId) {
   };
 }
 
-// Per-student aggregate for the organization. Non-admin staff only see
-// activity on tests they own or that were shared with them.
+// Per-student aggregate for the organization: only students with a submitted exam in the last six
+// months (and the chosen period). Non-admin staff only see activity on tests they own or that were
+// shared with them.
 async function getStudentPerformance(user, period) {
   const organizationId = user.organizationId;
   const dateFilter = getDateFilter(period);
   const scopedTestIds = await accessibleTestIds(user);
 
-  const students = await User.find({ organizationId, role: { $in: TAKER_ROLES }, isActive: true })
-    .select("firstName lastName email username")
-    .sort({ firstName: 1 });
-
-  const attemptMatch = { organizationId };
+  const attemptMatch = { organizationId, submittedAt: activeSubmittedFilter(period) };
   const assignmentMatch = { organizationId };
-  if (dateFilter) {
-    attemptMatch.startedAt = { $gte: dateFilter.start, $lte: dateFilter.end };
-    assignmentMatch.assignedAt = { $gte: dateFilter.start, $lte: dateFilter.end };
-  }
+  if (dateFilter) assignmentMatch.assignedAt = { $gte: dateFilter.start, $lte: dateFilter.end };
   if (scopedTestIds) {
     attemptMatch.testId = { $in: scopedTestIds };
     assignmentMatch.testId = { $in: scopedTestIds };
   }
 
-  const [attempts, assignmentCounts] = await Promise.all([
-    McqAttempt.find(attemptMatch).select("studentId score totalMarks submittedAt"),
+  const attempts = await McqAttempt.find(attemptMatch).select("studentId score totalMarks submittedAt").lean();
+  const studentIds = [...new Set(attempts.map((a) => String(a.studentId)))];
+  assignmentMatch.studentId = { $in: studentIds.map((id) => new mongoose.Types.ObjectId(id)) };
+  const [students, assignmentCounts] = await Promise.all([
+    User.find({ _id: { $in: studentIds }, organizationId, role: { $in: TAKER_ROLES }, isActive: true })
+      .select("firstName lastName email username")
+      .sort({ firstName: 1 }),
     McqTestAssignment.aggregate([{ $match: assignmentMatch }, { $group: { _id: "$studentId", count: { $sum: 1 } } }]),
   ]);
 
@@ -67,7 +67,6 @@ async function getStudentPerformance(user, period) {
     const key = String(student._id);
     const own = byStudent.get(key) || [];
     const totalAssigned = assignedMap.get(key) || 0;
-    if (scopedTestIds && own.length === 0 && totalAssigned === 0) continue;
 
     const submittedAttempts = own.filter((a) => a.submittedAt && a.totalMarks > 0);
     const avgScore = submittedAttempts.length
@@ -129,17 +128,17 @@ async function getTeacherPerformance(organizationId, period) {
   return result;
 }
 
-async function getStudentDetail(user, studentId, period) {
+// One student's submitted exams. The module's reports show the last six months; `permanent` (the
+// student's profile) shows every result ever submitted.
+async function getStudentDetail(user, studentId, period, { permanent = false } = {}) {
   const organizationId = user.organizationId;
   const student = await User.findOne({ _id: studentId, organizationId }).select("firstName lastName email username");
   if (!student) return { student: null, attempts: [] };
 
-  const dateFilter = getDateFilter(period);
-  const conditions = { organizationId, studentId };
-  if (dateFilter) conditions.startedAt = { $gte: dateFilter.start, $lte: dateFilter.end };
+  const conditions = { organizationId, studentId, submittedAt: permanent ? { $ne: null } : activeSubmittedFilter(period) };
   if (!isAdmin(user)) conditions.testId = { $in: await accessibleTestIds(user) };
 
-  const attempts = await McqAttempt.find(conditions).populate("testId", "title description").sort({ startedAt: -1 });
+  const attempts = await McqAttempt.find(conditions).populate("testId", "title description").sort({ submittedAt: -1 }).lean();
 
   return {
     student: { id: String(student._id), name: fullName(student), email: student.email },
@@ -152,6 +151,10 @@ async function getStudentDetail(user, studentId, period) {
       submittedAt: a.submittedAt,
       score: a.score,
       totalMarks: a.totalMarks,
+      percentage: Math.round(pct(a.score, a.totalMarks) * 100) / 100,
+      totalQuestions: (a.answers || []).length,
+      correct: (a.answers || []).filter((x) => x.isCorrect).length,
+      incorrect: (a.answers || []).filter((x) => x.selectedAnswer !== null && !x.isCorrect).length,
     })),
   };
 }

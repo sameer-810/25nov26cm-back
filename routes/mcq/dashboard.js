@@ -51,7 +51,8 @@ router.get("/students/:id/download/word", asyncHandler(async (req, res) => {
 
 router.get("/students/:id", asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) throw httpError(404, "Student not found");
-  const data = await getStudentDetail(req.user, req.params.id, period(req));
+  // The student's profile: every submitted result, kept after it leaves the module's six-month lists.
+  const data = await getStudentDetail(req.user, req.params.id, period(req), { permanent: true });
   if (!data.student) throw httpError(404, "Student not found");
   res.json(data);
 }));

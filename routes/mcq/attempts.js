@@ -6,7 +6,7 @@ const { asyncHandler } = require("../../middleware/errorHandler");
 const { logActivity } = require("../../utils/activityLogger");
 const { deleteAttemptScreenshots, deleteScreenshotSafely } = require("../../utils/mcq/mediaStorage");
 const {
-  httpError, isAdmin, requireStaff, isObjectId, fullName, getDateFilter, accessibleTestIds, canAccessTest, escapeRegex, TAKER_ROLES,
+  httpError, isAdmin, requireStaff, isObjectId, fullName, activeSubmittedFilter, accessibleTestIds, canAccessTest, escapeRegex, TAKER_ROLES,
 } = require("../../utils/mcq/scope");
 
 const router = express.Router();
@@ -14,17 +14,14 @@ const router = express.Router();
 router.use(requireStaff);
 
 // Staff view of submitted attempts across the organization (scoped to
-// accessible tests for non-admin staff).
+// accessible tests for non-admin staff), from the last six months only.
 router.get("/", asyncHandler(async (req, res) => {
   const { organizationId } = req.user;
-  const conditions = { organizationId, submittedAt: { $ne: null } };
+  const conditions = { organizationId, submittedAt: activeSubmittedFilter(req.query.period || "all") };
 
   const scoped = await accessibleTestIds(req.user);
   if (scoped) conditions.testId = { $in: scoped };
   if (req.query.studentId && isObjectId(req.query.studentId)) conditions.studentId = req.query.studentId;
-
-  const dateFilter = getDateFilter(req.query.period || "all");
-  if (dateFilter) conditions.submittedAt = { $ne: null, $gte: dateFilter.start, $lte: dateFilter.end };
 
   if (req.query.search) {
     const regex = { $regex: escapeRegex(req.query.search), $options: "i" };

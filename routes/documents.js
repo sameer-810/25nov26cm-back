@@ -13,6 +13,7 @@ const { isObjectId, httpError } = require("../utils/identity");
 const { canManageRole } = require("../utils/roles");
 const { logActivity } = require("../utils/activityLogger");
 const { escapeHtml, escapeXml, safeFilename, resolveUploadPath } = require("../utils/uploads");
+const { readTemplateFile } = require("../utils/documentTemplates");
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -166,7 +167,9 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
   const customData = sanitizeValues(autoFill === false ? (req.body.values || req.body.extraData) : req.body.extraData, "values");
 
   if (autoFill === false) {
-    const required = extractNonSystemPlaceholders(template.templateHTML || "");
+    const required = template.placeholders
+      ? template.placeholders.filter((k) => !SYSTEM_KEYS_GEN.has(k))
+      : extractNonSystemPlaceholders(template.templateHTML || "");
     const missing = required.filter((k) => !customData[k] || !String(customData[k]).trim());
     if (missing.length > 0) return res.status(400).json({ message: `Missing required fields: ${missing.join(", ")}` });
   }
@@ -202,11 +205,11 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
     stamp: assets?.stampUrl ? "[STAMP]" : "",
   };
 
-  if (template.templateType === "docx" && template.templateFileUrl) {
-    const filePath = resolveUploadPath(template.templateFileUrl);
-    if (!filePath || !fs.existsSync(filePath)) return res.status(404).json({ message: "Template file not found on disk" });
+  const file = await readTemplateFile(template);
+  if (!file) return res.status(404).json({ message: "The template file could not be found" });
 
-    const zip = new PizZip(fs.readFileSync(filePath));
+  if (template.templateType === "docx") {
+    const zip = new PizZip(file);
     for (const name of Object.keys(zip.files)) {
       if (!WORD_PARTS.test(name)) continue;
       const content = normalizeXmlPlaceholders(zip.files[name].asText());
@@ -216,19 +219,9 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
     return sendAttachment(res, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", `${fileTitle}.docx`, output);
   }
 
-  if (template.templateType === "pdf" && template.templateFileUrl) {
-    const filePath = resolveUploadPath(template.templateFileUrl);
-    if (!filePath || !fs.existsSync(filePath)) return res.status(404).json({ message: "Template file not found on disk" });
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${fileTitle}.pdf"`);
-    return fs.createReadStream(filePath).pipe(res);
-  }
+  if (template.templateType === "pdf") return sendAttachment(res, "application/pdf", `${fileTitle}.pdf`, file);
 
-  let htmlContent = template.templateHTML || "";
-  if (!htmlContent && template.templateFileUrl) {
-    const filePath = resolveUploadPath(template.templateFileUrl);
-    if (filePath && fs.existsSync(filePath)) htmlContent = fs.readFileSync(filePath, "utf8");
-  }
+  const htmlContent = file.toString("utf8");
   if (!htmlContent) return res.status(400).json({ message: "Template has no content" });
 
   if (format === "docx") {
@@ -247,6 +240,8 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
   }
 
   const filledHTML = fillPlaceholders(htmlContent, placeholders, escapeHtml);
+  // A complete page (a designed certificate) keeps its own layout; a fragment gets the default page.
+  if (/<html[\s>]/i.test(filledHTML)) return sendAttachment(res, "text/html; charset=utf-8", `${fileTitle}.html`, filledHTML);
   const styledHTML = `<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><title>${escapeHtml(template.title)}</title>
 <style>body{font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;color:#333}@media print{body{margin:0}}</style>

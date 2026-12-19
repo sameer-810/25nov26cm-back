@@ -11,7 +11,7 @@ const { normalizeEmail, isValidEmail, isObjectId, httpError } = require("../util
 const { requeueBiometricId } = require("../utils/biometricPunches");
 const { profileUpdate, PROFILE_FIELDS } = require("../utils/profileFields");
 const {
-  generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable, STUDENTS_VIA_ADMISSIONS,
+  generateTempPassword, text, resolveRole, assertDepartment, assertEmailAvailable, cleanNewUsername, STUDENTS_VIA_ADMISSIONS,
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 } = require("../utils/members");
 const { readShift } = require("../utils/memberShift");
@@ -259,6 +259,12 @@ router.put("/:id", asyncHandler(async (req, res) => {
     update.lastName = text(req.body.lastName);
     if (!update.lastName) return res.status(400).json({ message: "Last name cannot be empty" });
   }
+  // The username is changed on the same record, so passwords, User ID and every history stay linked.
+  // Only people who manage this account get here (loadEditTarget); Edit Students never covers it.
+  if (req.body.username !== undefined && text(req.body.username, 64).toLowerCase() !== target.username) {
+    if (!["superadmin", "org_admin", "manager"].includes(actorRole)) return res.status(403).json({ message: "Only an admin or manager can change a username" });
+    update.username = await cleanNewUsername(req.body.username, target._id);
+  }
   if (req.body.email !== undefined) {
     const email = normalizeEmail(req.body.email);
     if (!isValidEmail(email)) return res.status(400).json({ message: "A valid email address is required" });
@@ -385,13 +391,20 @@ router.put("/:id", asyncHandler(async (req, res) => {
     update.role && update.role !== target.role ? `role: ${update.role} (was ${target.role})` : "",
     update.roleId !== undefined && String(update.roleId ?? "") !== String(target.roleId ?? "") ? `main custom role: ${update.roleId || "none"} (was ${target.roleId || "none"})` : "",
   ].filter(Boolean).join(", ");
+  const oldUsername = target.username;
   Object.assign(target, update);
   if (hasPassword) {
     target.password = String(req.body.password);
     target.tokenVersion = (target.tokenVersion || 0) + 1;
   }
   if (update.isActive === false) target.tokenVersion = (target.tokenVersion || 0) + 1;
-  await target.save();
+  try {
+    await target.save();
+  } catch (err) {
+    // Two people saving the same new username at once: the unique index decides.
+    if (err.code === 11000 && update.username) throw httpError(409, `The username "${update.username}" is already taken. Choose another one.`);
+    throw err;
+  }
   // Fee invoices carry the student's name; keep them in step with the profile.
   if (target.role === "student" && (profileChanged.includes("firstName") || profileChanged.includes("lastName"))) {
     await FeeInvoice.updateMany({ organizationId: targetOrgId, studentId: target._id }, { $set: { studentName: `${target.firstName} ${target.lastName}`.replace(/ -$/, "") } });
@@ -399,6 +412,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
   if (target.biometricId) await requeueBiometricId(targetOrgId, target.biometricId);
   if (accessChange) await logActivity(req.user._id, targetOrgId, "permissions_updated", `${target.username}: ${accessChange}`.slice(0, 500), req.ip);
   if (profileChanged.length) await logActivity(req.user._id, targetOrgId, "profile_updated", `${target.username}: ${profileChanged.join(", ")}`.slice(0, 500), req.ip);
+  if (update.username) await logActivity(req.user._id, targetOrgId, "username_changed", `${target.firstName} ${target.lastName}: ${oldUsername} -> ${update.username}`.slice(0, 500), req.ip);
   if (roleChange) await logActivity(req.user._id, targetOrgId, "role_changed", `${target.username}: ${roleChange}`.slice(0, 500), req.ip);
   if (extraRolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${extraRolesChange}`.slice(0, 500), req.ip);
   if (rolesChange) await logActivity(req.user._id, targetOrgId, "roles_updated", `${target.username}: ${rolesChange}`.slice(0, 500), req.ip);

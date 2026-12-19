@@ -1,13 +1,15 @@
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
-const fs = require("fs");
+const crypto = require("crypto");
 const PizZip = require("pizzip");
 const DocumentTemplate = require("../models/DocumentTemplate");
 const { roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
-const { hasMagic, safeFilename, resolveUploadPath, removeFile, escapeHtml } = require("../utils/uploads");
+const { bufferHasMagic, safeFilename, resolveUploadPath, removeFile, escapeHtml } = require("../utils/uploads");
+const { uploadBuffer, destroyAsset } = require("../utils/cloudinary");
+const { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, readTemplateFile } = require("../utils/documentTemplates");
 
 const router = express.Router();
 
@@ -18,35 +20,46 @@ function normalizeXmlPlaceholders(xml) {
   return result;
 }
 
-function extractPlaceholders(text, skip) {
+function extractPlaceholders(text, skip = new Set()) {
   return [...new Set([...text.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))].filter((k) => !skip.has(k));
+}
+
+// Every {{key}} in a DOCX's body, headers and footers.
+function docxText(buffer) {
+  const zip = new PizZip(buffer);
+  return Object.keys(zip.files).filter((name) => WORD_PARTS.test(name)).map((name) => normalizeXmlPlaceholders(zip.files[name].asText())).join("");
+}
+
+// HTML must be text: no NUL bytes, valid UTF-8, and at least one tag.
+function isHtmlText(buffer) {
+  if (buffer.includes(0)) return false;
+  const text = buffer.toString("utf8");
+  return !text.includes("\uFFFD") && /<[a-z!][^>]*>/i.test(text);
 }
 
 const SYSTEM_KEYS = new Set(["name", "firstName", "lastName", "email", "phone", "position", "role", "organization", "date", "totalEarnings", "totalDeductions", "netSalary", "signature", "stamp", "course", "duration"]);
 const WORD_PARTS = /^word\/(document|header\d*|footer\d*)\.xml$/;
 const ALLOWED_EXT = [".html", ".docx", ".pdf"];
-const MAX_HTML_LENGTH = 500 * 1024;
 
 // Only the roles that generate documents read templates (documents.js /generate).
 router.use(...roleMiddleware("org_admin", "manager"));
 
-const uploadDir = path.join(process.cwd(), "uploads", "templates");
-if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-
+// Files are held in memory only until they are stored on Cloudinary.
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadDir),
-    // Extension is whitelisted by the filter below, never taken blindly from the client.
-    filename: (_req, file, cb) => {
-      cb(null, `${Date.now()}-${Math.random().toString(36).slice(2)}${path.extname(file.originalname).toLowerCase()}`);
-    },
-  }),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_TEMPLATE_BYTES, fieldSize: MAX_TEMPLATE_BYTES, files: 1 },
   fileFilter: (_req, file, cb) => {
     if (ALLOWED_EXT.includes(path.extname(file.originalname).toLowerCase())) cb(null, true);
     else cb(httpError(400, "Only HTML, DOCX, and PDF files are allowed"));
   },
 });
+const tooLarge = `The template is larger than ${MAX_TEMPLATE_MB} MB`;
+function receiveTemplate(req, res, next) {
+  upload.single("templateFile")(req, res, (err) => {
+    if (err?.code === "LIMIT_FILE_SIZE" || err?.code === "LIMIT_FIELD_VALUE") return next(httpError(413, tooLarge));
+    return next(err);
+  });
+}
 
 router.get("/", asyncHandler(async (req, res) => {
   if (req.user.role === "superadmin") return res.status(403).json({ message: "Not available for superadmin" });
@@ -70,91 +83,88 @@ router.get("/:id/placeholders", asyncHandler(async (req, res) => {
   const template = await loadTemplate(req);
   let placeholders = [];
 
-  if (template.templateType === "html") {
+  if (template.placeholders) {
+    placeholders = template.placeholders.filter((k) => !SYSTEM_KEYS.has(k));
+  } else if (template.templateType === "html") {
     placeholders = extractPlaceholders(template.templateHTML || "", SYSTEM_KEYS);
-  } else if (template.templateType === "docx" && template.templateFileUrl) {
-    const filePath = resolveUploadPath(template.templateFileUrl);
-    if (filePath && fs.existsSync(filePath)) {
-      const zip = new PizZip(fs.readFileSync(filePath));
-      let combined = "";
-      for (const name of Object.keys(zip.files)) {
-        if (WORD_PARTS.test(name)) combined += normalizeXmlPlaceholders(zip.files[name].asText());
-      }
-      placeholders = extractPlaceholders(combined, SYSTEM_KEYS);
-    }
+  } else if (template.templateType === "docx") {
+    const file = await readTemplateFile(template);
+    if (file) placeholders = extractPlaceholders(docxText(file), SYSTEM_KEYS);
   }
   return res.json({ placeholders });
 }));
 
-router.post("/", ...roleMiddleware("org_admin"), upload.single("templateFile"), asyncHandler(async (req, res) => {
+router.post("/", ...roleMiddleware("org_admin"), receiveTemplate, asyncHandler(async (req, res) => {
   const documentType = String(req.body.documentType || "").trim();
   const title = String(req.body.title || "").trim();
-  const reject = (status, message) => {
-    if (req.file) removeFile(req.file.path);
-    return res.status(status).json({ message });
-  };
 
-  if (!documentType || !title) return reject(400, "documentType and title are required");
-  if (title.length > 200 || documentType.length > 100) return reject(400, "title or documentType is too long");
+  if (!documentType || !title) throw httpError(400, "documentType and title are required");
+  if (title.length > 200 || documentType.length > 100) throw httpError(400, "title or documentType is too long");
 
-  let templateFileUrl = "";
+  let buffer;
   let templateType = "html";
-  let templateHTML = "";
-
+  let originalName = `${safeFilename(title, "template")}.html`;
   if (req.file) {
-    templateType = path.extname(req.file.filename).replace(".", "");
-    if (templateType !== "html" && !hasMagic(req.file.path, templateType)) {
-      return reject(400, `The uploaded file is not a valid ${templateType.toUpperCase()} file`);
-    }
-    templateFileUrl = `/uploads/templates/${req.file.filename}`;
-    if (templateType === "html") templateHTML = fs.readFileSync(req.file.path, "utf8");
+    buffer = req.file.buffer;
+    templateType = path.extname(req.file.originalname).toLowerCase().slice(1);
+    originalName = path.basename(req.file.originalname).slice(0, 200);
   } else if (typeof req.body.templateHTML === "string" && req.body.templateHTML) {
-    templateHTML = req.body.templateHTML;
+    buffer = Buffer.from(req.body.templateHTML, "utf8");
   } else {
-    return reject(400, "Template file or HTML content is required");
+    throw httpError(400, "Template file or HTML content is required");
   }
-  if (templateHTML.length > MAX_HTML_LENGTH) return reject(400, "Template HTML is too large");
+  if (buffer.length > MAX_TEMPLATE_BYTES) throw httpError(413, tooLarge);
 
-  const template = await DocumentTemplate.create({
-    organizationId: req.user.organizationId,
-    documentType,
-    title,
-    templateType,
-    templateFileUrl,
-    templateHTML,
-    createdBy: req.user._id,
+  let placeholders = [];
+  if (templateType === "html") {
+    if (!isHtmlText(buffer)) throw httpError(400, "The uploaded file is not a valid HTML file");
+    placeholders = extractPlaceholders(buffer.toString("utf8"));
+  } else {
+    if (!bufferHasMagic(buffer, templateType)) throw httpError(400, `The uploaded file is not a valid ${templateType.toUpperCase()} file`);
+    if (templateType === "docx") {
+      try {
+        placeholders = extractPlaceholders(docxText(buffer));
+      } catch {
+        throw httpError(400, "The uploaded file is not a valid DOCX file");
+      }
+    }
+  }
+
+  const { organizationId } = req.user;
+  const stored = await uploadBuffer(buffer, {
+    folder: `orgs/${organizationId}/templates`, publicId: `${crypto.randomBytes(16).toString("hex")}.${templateType}`, ...TEMPLATE_STORAGE,
+    timeout: 5 * 60 * 1000, // a 10 MB file on a slow link
   });
-  return res.status(201).json(template);
+  try {
+    const template = await DocumentTemplate.create({
+      organizationId, documentType, title, templateType,
+      filePublicId: stored.publicId, fileUrl: stored.url, originalName, fileSize: buffer.length, placeholders,
+      createdBy: req.user._id,
+    });
+    return res.status(201).json(template);
+  } catch (err) {
+    await destroyAsset(stored.publicId, TEMPLATE_STORAGE);
+    console.error("[document-templates] Saving template details failed:", err.message);
+    throw httpError(500, "The template was uploaded but its details could not be saved. Try again");
+  }
 }));
 
 router.get("/:id/download", asyncHandler(async (req, res) => {
   const template = await loadTemplate(req);
-  const name = safeFilename(template.title, "template");
+  const file = await readTemplateFile(template);
+  if (!file) return res.status(404).json({ message: `No downloadable content for ${escapeHtml(template.title)}` });
+  const mimeMap = { html: "text/html; charset=utf-8", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pdf: "application/pdf" };
   res.setHeader("X-Content-Type-Options", "nosniff");
-
-  if (template.templateType === "html" && template.templateHTML) {
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="${name}.html"`);
-    return res.send(template.templateHTML);
-  }
-
-  if (template.templateFileUrl) {
-    const filePath = resolveUploadPath(template.templateFileUrl);
-    if (!filePath || !fs.existsSync(filePath)) return res.status(404).json({ message: "File not found on disk" });
-    const ext = path.extname(filePath).toLowerCase();
-    const mimeMap = { ".html": "text/html; charset=utf-8", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".pdf": "application/pdf" };
-    res.setHeader("Content-Type", mimeMap[ext] || "application/octet-stream");
-    res.setHeader("Content-Disposition", `attachment; filename="${name}${ALLOWED_EXT.includes(ext) ? ext : ""}"`);
-    return fs.createReadStream(filePath).pipe(res);
-  }
-
-  return res.status(400).json({ message: `No downloadable content for ${escapeHtml(template.title)}` });
+  res.setHeader("Content-Type", mimeMap[template.templateType] || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${safeFilename(template.title, "template")}.${template.templateType}"`);
+  return res.send(file);
 }));
 
 router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Template not found" });
   const template = await DocumentTemplate.findOneAndDelete({ _id: req.params.id, organizationId: req.user.organizationId });
   if (!template) return res.status(404).json({ message: "Template not found" });
+  if (template.filePublicId) await destroyAsset(template.filePublicId, TEMPLATE_STORAGE);
   if (template.templateFileUrl) removeFile(resolveUploadPath(template.templateFileUrl));
   return res.json({ message: "Template deleted" });
 }));

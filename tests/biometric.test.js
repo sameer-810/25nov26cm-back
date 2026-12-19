@@ -117,11 +117,10 @@ describe("biometric attendance", () => {
     assert.equal(record.sessions.length, 1);
     assert.equal(record.sessions[0].checkInSource, "biometric");
 
-    // The same notifications as an app check-in: the parent's WhatsApp message and the in-app one.
+    // The same notifications as an app check-in: the in-app one. WhatsApp messages are for absent students only.
     const whatsapp = await api.get("/api/whatsapp/notifications", { token: w.adminA });
     assert.equal(whatsapp.status, 200, JSON.stringify(whatsapp.body));
-    const messages = Array.isArray(whatsapp.body) ? whatsapp.body : whatsapp.body.notifications;
-    assert.ok(messages.some((n) => String(n.userId?._id ?? n.userId) === String(w.s1.user._id) && n.attendanceStatus === "present"));
+    assert.ok(!whatsapp.body.some((n) => String(n.userId?._id ?? n.userId) === String(w.s1.user._id)), "a present student is never on the WhatsApp list");
     const inApp = await api.get("/api/notifications", { token: w.s1.token });
     assert.ok(inApp.body.notifications.some((n) => n.title === "Checked In"));
   });

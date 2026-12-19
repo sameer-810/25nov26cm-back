@@ -263,4 +263,14 @@ async function buildWorld(api) {
   return { tag, superToken, A, C, B, adminA, adminC, adminB, teacher1, teacher2, s1, s2, manager, e1, e2, studentB };
 }
 
-module.exports = { SUPERADMIN, hasCloudinary, startServer, makeClient, login, createOrg, createUser, buildWorld, TEST_DB_PREFIX };
+// Students have no Tickets, so ticket suites raise tickets as plain Member accounts: r1 and r2 in academy A,
+// rB in academy B. None is in a ticket group or assigned anything, so each is only a requester.
+async function addRequesters(api, w) {
+  const member = (token, username, lastName) => createUser(api, token, { username, firstName: "Req", lastName, role: "member" });
+  w.r1 = await member(w.adminA, `r1${w.tag}`, "One");
+  w.r2 = await member(w.adminA, `r2${w.tag}`, "Two");
+  w.rB = await member(w.adminB, `rb${w.tag}`, "Bee");
+  return w;
+}
+
+module.exports = { SUPERADMIN, hasCloudinary, startServer, makeClient, login, createOrg, createUser, buildWorld, addRequesters, TEST_DB_PREFIX };

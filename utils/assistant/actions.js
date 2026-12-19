@@ -25,11 +25,10 @@ const PAGES = {
   activity_logs: { label: "Activity Logs", path: "/activity-logs", allowed: schoolStaff },
   whatsapp: { label: "WhatsApp", path: "/whatsapp", allowed: (role, orgType) => schoolStaff(role) && orgType !== "company" },
   chat: { label: "Chat", path: "/chat", allowed: (_role, _orgType, features) => features?.chat !== false },
-  tickets: { label: "Tickets", path: "/tickets", allowed: (role) => role !== "superadmin" },
+  tickets: { label: "Tickets", path: "/tickets", allowed: (role) => role !== "superadmin" && role !== "student" },
   settings: { label: "Settings", path: "/settings", allowed: () => true },
   assistant_admin: { label: "AI Assistant settings", path: "/assistant-admin", allowed: (role) => role === "org_admin" },
   mcq: { label: "MCQ", path: "/mcq", allowed: mcqMember },
-  mcq_questions: { label: "MCQ Questions", path: "/mcq/questions", allowed: mcqStaff },
   mcq_tests: { label: "MCQ Tests", path: "/mcq/tests", allowed: mcqStaff },
   mcq_my_tests: { label: "My Tests", path: "/mcq/my-tests", allowed: (role, orgType) => orgType === "academy" && role === "student" },
   mcq_results: { label: "MCQ Results", path: "/mcq/results", allowed: mcqMember },
@@ -37,7 +36,6 @@ const PAGES = {
   admissions: { label: "Admissions", path: "/admissions", allowed: academy("admissions", ["org_admin", "manager"]) },
   fees: { label: "Fees", path: "/fees", allowed: academy("fees", ["org_admin", "manager", "student"]) },
   lectures: { label: "Lectures", path: "/lectures", allowed: academy("lectures", ["org_admin", "manager", "teacher", "student"]) },
-  progress: { label: "Student Progress (My Progress for students)", path: "/progress", allowed: academy("lectures", ["org_admin", "manager", "teacher", "student"]) },
   reports: { label: "Reports", path: "/reports", allowed: (role) => ["org_admin", "manager", "teacher", "employee"].includes(role) },
 };
 
@@ -46,9 +44,9 @@ const PAGES = {
 const PAGE_NEEDS = {
   attendance: ["attendance", "attendance"], leaves: ["leaves", "leaves"], time_tracking: ["timeTracking", "timeTracking"],
   reimbursements: ["reimbursements"], chat: ["chat", "chat"], tickets: ["tickets"], activity_logs: ["auditHistory"],
-  mcq: ["mcq", "mcq"], mcq_questions: ["mcq", "mcq"], mcq_tests: ["mcq", "mcq"], mcq_my_tests: ["mcq", "mcq"], mcq_results: ["mcq", "mcq"],
+  mcq: ["mcq", "mcq"], mcq_tests: ["mcq", "mcq"], mcq_my_tests: ["mcq", "mcq"], mcq_results: ["mcq", "mcq"],
   enquiries: ["crm", "crm"], admissions: ["admissions", "admissions"], fees: ["fees", "fees"], lectures: ["lectures", "lectures"],
-  progress: ["studentProgress", "lectures"], reports: ["performanceReports"],
+  reports: ["performanceReports"],
 };
 function permittedPage(key, { features, permissions }) {
   const [permission, feature] = PAGE_NEEDS[key] || [];
@@ -63,7 +61,7 @@ const ACTIONS = {
   mcq_question: {
     label: "New MCQ question",
     path: "/api/mcq/questions",
-    page: "mcq_questions",
+    page: "mcq_tests",
     allowed: mcqStaff,
     fields: [
       { name: "subject", label: "Subject", type: "text", required: true },

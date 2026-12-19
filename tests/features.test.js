@@ -333,10 +333,12 @@ describe("members and notifications", () => {
   // User IDs are now numbered by the server: tests/user-management.test.js.
 
   test("attendance notifications can be filtered by date range", async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const marked = await api.post("/api/attendance/mark-for-user", { token: w.adminA, body: { userId: w.s2.user._id, status: "absent" } });
+    assert.ok([200, 201].includes(marked.status), JSON.stringify(marked.body));
+    const today = marked.body.date;
     const inRange = await api.get(`/api/whatsapp/notifications?startDate=${today}&endDate=${today}`, { token: w.adminA });
     assert.equal(inRange.status, 200, JSON.stringify(inRange.body));
-    assert.ok(inRange.body.length >= 1, "check-ins created notifications today");
+    assert.ok(inRange.body.length >= 1, "marking a student absent created a notification today");
     assert.ok(inRange.body.every((n) => n.date === today));
 
     const past = await api.get("/api/whatsapp/notifications?startDate=2000-01-01&endDate=2000-01-31", { token: w.adminA });

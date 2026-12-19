@@ -207,3 +207,35 @@ describe("bulk courses", () => {
     assert.equal((await api.post("/api/courses/bulk", { token: w.adminA, body: { courses: [] } })).status, 400);
   });
 });
+
+test("a batch's students carry what the page needs to count only current enrolments", async () => {
+  const leaver = await createUser(api, w.adminA, { username: `lv${w.tag}`, firstName: "Left", lastName: "Early", role: "student" });
+  const removed = await createUser(api, w.adminA, { username: `rm${w.tag}`, firstName: "Gone", lastName: "Away", role: "student" });
+  const made = await ok(api.post("/api/batches", { token: w.adminA, body: {
+    courseId: english._id, teacherId: w.teacher1.user._id, batchName: "Count check", startDate: "2026-11-01", endDate: "2027-03-31",
+    students: [w.s1.user._id, leaver.user._id, removed.user._id],
+  } }), 201);
+  await ok(api.put(`/api/users/${leaver.user._id}`, { token: w.adminA, body: { isActive: false } }));
+  await ok(api.del(`/api/users/${removed.user._id}`, { token: w.adminA }));
+
+  const listed = (await ok(api.get("/api/batches", { token: w.adminA }))).find((b) => b._id === made._id);
+  const byId = new Map(listed.students.map((s) => [s._id, s]));
+  assert.equal(byId.has(removed.user._id), false, "a deleted account is never listed");
+  assert.deepEqual([byId.get(w.s1.user._id).isActive, byId.get(leaver.user._id).isActive], [true, false]);
+  assert.ok(listed.students.every((s) => s.role === "student" && "userId" in s), "staff get each student's role and User ID");
+  // The batch itself is untouched: the deactivated student is still in it until someone edits it.
+  const stored = await ok(api.get(`/api/batches/${made._id}`, { token: w.adminA }));
+  assert.equal(stored.students.length, 2);
+
+  // Saving the batch as the edit form does (every student it holds) still works with the deactivated one
+  // in it, while a deactivated student can never be newly added.
+  const outsider = await createUser(api, w.adminA, { username: `ou${w.tag}`, firstName: "Not", lastName: "Here", role: "student" });
+  await ok(api.put(`/api/users/${outsider.user._id}`, { token: w.adminA, body: { isActive: false } }));
+  await ok(api.put(`/api/batches/${made._id}`, { token: w.adminA, body: { batchName: "Count check 2", students: [w.s1.user._id, leaver.user._id] } }));
+  assert.equal((await api.put(`/api/batches/${made._id}`, { token: w.adminA, body: { students: [w.s1.user._id, outsider.user._id] } })).status, 400);
+  await ok(api.put(`/api/batches/${made._id}`, { token: w.adminA, body: { students: [w.s1.user._id] } }));
+  assert.deepEqual((await ok(api.get(`/api/batches/${made._id}`, { token: w.adminA }))).students.map((s) => s._id), [w.s1.user._id]);
+
+  const asStudent = (await ok(api.get("/api/batches", { token: w.s1.token }))).find((b) => b._id === made._id);
+  assert.ok(asStudent.students.every((s) => !("userId" in s) && !("email" in s)), "classmates' User IDs and emails stay hidden from students");
+});

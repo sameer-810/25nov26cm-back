@@ -28,8 +28,8 @@ const MODULES = [
   { key: "workforce", label: "Attendance", hint: "Attendance, leave, time tracking and claims" },
   { key: "sales", label: "CRM", hint: "Leads and lead transfers" },
   { key: "academy", label: "Academy", hint: "MCQ, lectures, progress, fees and admissions" },
-  // Everyone starts with it: it opens WhatsApp, and holds ticket work for Member accounts.
-  { key: "communication", label: "Communication", hint: "WhatsApp, and ticket work for Member accounts (raising tickets is always available)", defaults: [...EVERYONE, "member"], grant: [] },
+  // Everyone starts with it: it opens WhatsApp.
+  { key: "communication", label: "Communication", hint: "WhatsApp notifications (Tickets are always available to non-students)", defaults: [...EVERYONE, "member"], grant: [] },
   { key: "reports", label: "Reports", hint: "Reports and audit history" },
 ];
 const MODULE_LABEL = Object.fromEntries(MODULES.map((m) => [m.key, m.label]));
@@ -79,7 +79,7 @@ const CHILDREN = [
   { key: "manageBatches", module: "academy", label: "Manage Batches", hint: "Create, edit and archive any batch: its course, teacher, students, schedule and status", feature: "lectures", academyOnly: true, defaults: [], grant: ["manager", "teacher", "employee", "member"] },
   { key: "syllabus", module: "academy", label: "Syllabus", hint: "See every course's syllabus, read only", feature: "lectures", academyOnly: true, defaults: [], grant: ["employee", "member"] },
   { key: "allBatches", module: "academy", label: "All Batches", hint: "See every batch and its syllabus, not only the ones they teach", feature: "lectures", academyOnly: true, defaults: [], grant: ["teacher"], requires: "lectures" },
-  { key: "studentProgress", module: "academy", label: "Student Progress", hint: "Teachers: their students' progress and reports. Students: their own", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/progress"] },
+  { key: "studentProgress", module: "academy", label: "Student Progress", hint: "Lecture-wise progress on a student's profile (teachers: their students). Students: their own on the dashboard", feature: "lectures", academyOnly: true, defaults: ["manager", "teacher", "student"], grant: [], paths: ["/api/progress"] },
   { key: "allStudentProgress", module: "academy", label: "Other Students' Progress", hint: "Progress of every student, not only their own batches", feature: "lectures", academyOnly: true, defaults: ["manager"], grant: ["teacher"], requires: "studentProgress" },
   // Students: seeing them and managing them are separate switches. Teachers always see the students of
   // their own batches and the ones assigned to them. Deleting a student or changing their role stays with admins.
@@ -99,7 +99,6 @@ const CHILDREN = [
 
   // Raising and following one's own tickets is always on (ALWAYS below). Staff work the tickets they are
   // assigned as part of their role; a Member account needs this before it can be assigned or work one.
-  { key: "ticketWork", module: "communication", label: "Work Assigned Tickets", hint: "Be assigned tickets and work them: reply, change status and fields", defaults: [], grant: ["member"] },
 
   { key: "performanceReports", module: "reports", label: "Performance Reports", hint: "Hours, sessions, attendance, leads and tickets for each person (managers: their team)", defaults: ["manager"], grant: ["teacher", "employee", "member"] },
   { key: "teamReports", module: "reports", label: "Team Reports", hint: "Download attendance reports for their team", defaults: ["manager", "teacher"], grant: [], paths: ["/api/reports/team", "/api/reports/user"] },
@@ -149,15 +148,15 @@ function offeredTo(spec, role, orgType) {
 }
 
 // The decision for one person. Org admins have everything; the superadmin works through impersonation.
-// Tickets are compulsory: every member of an organization can raise and follow their own. What each
+// Tickets are compulsory for everyone in an organization except students, who have none. What each
 // person may see or work inside Tickets is decided by utils/tickets/access.js.
 const ALWAYS = new Set(["tickets"]);
 // Switches of removed features. Saved lists may still hold them; they are dropped, never refused.
-const RETIRED = new Set(["chat"]);
+const RETIRED = new Set(["chat", "ticketWork"]);
 
 function can(user, key) {
   if (!user) return false;
-  if (ALWAYS.has(key)) return user.role !== "superadmin";
+  if (ALWAYS.has(key)) return user.role !== "superadmin" && user.role !== "student";
   if (user.role === "org_admin") return true;
   const spec = BY_KEY.get(key);
   if (!spec) return false;
@@ -175,9 +174,9 @@ const permissionsOf = (user) => Object.fromEntries([...KEYS, ...ALWAYS].map((key
 // What the Create Member form starts with for a role.
 const defaultAccess = (role, orgType) => PERMISSIONS.filter((p) => offeredTo(p, role, orgType) && p.defaults.includes(role)).map((p) => p.key);
 
-// What a role starts with in one organization: the admin's edited list for Manager or Employee when
+// What a role starts with in one organization: the admin's edited list for Manager, Employee, Teacher or Student when
 // there is one (routes/roles.js), else the built-in defaults.
-const EDITABLE_ROLES = ["manager", "employee"];
+const EDITABLE_ROLES = ["manager", "employee", "teacher", "student"];
 function defaultsFor(role, org) {
   const edited = EDITABLE_ROLES.includes(role) ? org?.rolePermissions?.[role] : undefined;
   if (!Array.isArray(edited)) return defaultAccess(role, org?.type);

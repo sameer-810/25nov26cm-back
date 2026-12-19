@@ -71,3 +71,14 @@ test("a list of roles is checked role by role, and stays inside the organization
   const otherOrg = await listed("employee,member", w.adminB);
   assert.ok(![employee.user._id, member.user._id].some((id) => otherOrg.includes(id)));
 });
+
+test("summary cards count only the tab's own people; unmarked people are never counted as present", async () => {
+  await ok(api.post("/api/attendance/mark-for-user", { token: w.adminA, body: { userId: w.s1.user._id, status: "present" } }), 201);
+  const summary = async (roleFilter) => (await ok(api.get(`/api/attendance/daily-list?roleFilter=${roleFilter}`, { token: w.adminA }))).summary;
+  assert.deepEqual(await summary("student"), { present: 1, late: 0, absent: 0, total: 2, percentage: 50 });
+  assert.deepEqual(await summary("teacher"), { present: 0, late: 0, absent: 0, total: 2, percentage: 0 });
+  assert.deepEqual(await summary("employee,member"), { present: 2, late: 0, absent: 0, total: 2, percentage: 100 });
+  assert.deepEqual(await summary("manager"), { present: 0, late: 0, absent: 1, total: 1, percentage: 0 });
+  await ok(api.post("/api/attendance/mark-for-user", { token: w.adminA, body: { userId: w.s2.user._id, status: "late" } }), 201);
+  assert.deepEqual(await summary("student"), { present: 1, late: 1, absent: 0, total: 2, percentage: 100 });
+});

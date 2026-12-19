@@ -4,7 +4,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
-const { startServer, makeClient, buildWorld, createUser, login } = require("./helpers");
+const { startServer, makeClient, buildWorld, addRequesters, createUser, login } = require("./helpers");
 
 let server;
 let api;
@@ -16,7 +16,7 @@ let User;
 before(async () => {
   server = await startServer({ SMTP_HOST: "json", MAIL_FROM: "support@example.test", FRONTEND_URL: "https://portal.example.test", TENANT_ROUTE_TTL_MS: "300" });
   api = makeClient(server.baseUrl);
-  w = await buildWorld(api);
+  w = await addRequesters(api, await buildWorld(api));
   await mongoose.connect(server.uri);
   Ticket = require("../models/Ticket");
   TicketDelivery = require("../models/TicketDelivery");
@@ -56,7 +56,7 @@ describe("raising a ticket", () => {
     const token = (await login(api, `nos${w.tag}`, "Passw0rd#12")).token;
     assert.equal((await api.get("/api/tickets", { token })).status, 200);
     await raise(token);
-    for (const person of [w.s1, w.teacher1, w.manager, w.studentB]) assert.equal((await api.get("/api/tickets", { token: person.token })).status, 200);
+    for (const person of [w.r1, w.teacher1, w.manager, w.rB]) assert.equal((await api.get("/api/tickets", { token: person.token })).status, 200);
     // Saving someone's switches can't take Tickets away.
     const saved = await api.put(`/api/tool-access/permissions/${w.e2.user._id}`, { token: w.adminC, body: { access: ["communication", "tickets"] } });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
@@ -74,15 +74,15 @@ describe("assigned to", () => {
     assert.ok(!ids.includes(leaver.user._id), "inactive people are not listed");
     assert.equal((await api.post("/api/tickets", { token: w.e1.token, body: { subject: "x", description: "y", agentId: leaver.user._id } })).status, 400);
 
-    const academy = await ok(api.get("/api/tickets/meta", { token: w.s1.token }));
+    const academy = await ok(api.get("/api/tickets/meta", { token: w.r1.token }));
     assert.ok(academy.assignees.some((p) => p._id === w.teacher2.user._id));
     assert.ok(!academy.assignees.some((p) => p._id === w.s2.user._id || p._id === w.s1.user._id), "students are never assignees");
-    assert.equal((await api.post("/api/tickets", { token: w.s1.token, body: { subject: "x", description: "y", agentId: w.s2.user._id } })).status, 400);
-    assert.equal((await api.post("/api/tickets", { token: w.s1.token, body: { subject: "x", description: "y", agentId: w.e1.user._id } })).status, 400, "nobody from another organization");
+    assert.equal((await api.post("/api/tickets", { token: w.r1.token, body: { subject: "x", description: "y", agentId: w.s2.user._id } })).status, 400, "students can't be assigned");
+    assert.equal((await api.post("/api/tickets", { token: w.r1.token, body: { subject: "x", description: "y", agentId: w.e1.user._id } })).status, 400, "nobody from another organization");
   });
 
   test("a chosen assignee gets the ticket in their own list, and the change is in the history", async () => {
-    const ticket = await raise(w.s1.token, { agentId: w.teacher2.user._id });
+    const ticket = await raise(w.r1.token, { agentId: w.teacher2.user._id });
     assert.equal(ticket.agentId, w.teacher2.user._id);
     const bucket = await ok(api.get("/api/tickets?agentId=me", { token: w.teacher2.token }));
     assert.ok(bucket.tickets.some((t) => t._id === ticket._id));
@@ -181,8 +181,8 @@ describe("an organization with its own database", () => {
     }));
     await new Promise((r) => setTimeout(r, 700));
 
-    const first = await raise(w.studentB.token, { subject: "Own DB one" });
-    const second = await raise(w.studentB.token, { subject: "Own DB two" });
+    const first = await raise(w.rB.token, { subject: "Own DB one" });
+    const second = await raise(w.rB.token, { subject: "Own DB two" });
     assert.deepEqual([first.ticketKey, second.ticketKey], ["TKT-000001", "TKT-000002"]);
     await ok(api.post(`/api/tickets/${first._id}/replies`, { token: w.adminB, body: { body: "Seen" } }), 201);
     const listed = await ok(api.get("/api/tickets", { token: w.adminB }));

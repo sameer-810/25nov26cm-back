@@ -2,7 +2,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
-const { startServer, makeClient, buildWorld } = require("./helpers");
+const { startServer, makeClient, buildWorld, addRequesters } = require("./helpers");
 
 let server;
 let api;
@@ -14,7 +14,7 @@ let runScheduledRules;
 before(async () => {
   server = await startServer({ SMTP_HOST: "json", MAIL_FROM: "support@example.test" });
   api = makeClient(server.baseUrl);
-  w = await buildWorld(api);
+  w = await addRequesters(api, await buildWorld(api));
   await mongoose.connect(server.uri);
   Ticket = require("../models/Ticket");
   Notification = require("../models/Notification");
@@ -42,7 +42,7 @@ describe("tasks", () => {
   let group;
   before(async () => {
     group = await ok(api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: "Work desk", memberIds: [w.teacher1.user._id] } }), 201);
-    ticket = await raise(w.s1.token, { subject: "Tasks ticket" });
+    ticket = await raise(w.r1.token, { subject: "Tasks ticket" });
     await ok(api.post(`/api/tickets/${ticket._id}/assign`, { token: w.adminA, body: { groupId: group._id } }));
   });
 
@@ -56,26 +56,28 @@ describe("tasks", () => {
   });
 
   test("a task can only be held by an agent of the ticket", async () => {
-    const res = await api.post(`/api/tickets/${ticket._id}/tasks`, { token: w.teacher1.token, body: { title: "x", assigneeId: w.s2.user._id } });
-    assert.equal(res.status, 400);
+    for (const person of [w.r2, w.s2]) {
+      const res = await api.post(`/api/tickets/${ticket._id}/tasks`, { token: w.teacher1.token, body: { title: "x", assigneeId: person.user._id } });
+      assert.equal(res.status, 400);
+    }
   });
 
   test("tasks never reach the requester, in the response or the timeline", async () => {
-    const seen = await detail(w.s1.token, ticket._id);
+    const seen = await detail(w.r1.token, ticket._id);
     assert.equal(seen.tasks, undefined);
     assert.ok(!JSON.stringify(seen).includes("Check tray"));
   });
 
   test("requesters and other organizations can't touch tasks", async () => {
     const [task] = (await detail(w.adminA, ticket._id)).tasks;
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/tasks`, { token: w.s1.token, body: { title: "Mine" } })).status, 403);
-    assert.equal((await api.put(`/api/tickets/${ticket._id}/tasks/${task._id}`, { token: w.s1.token, body: { status: "open" } })).status, 403);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/tasks`, { token: w.r1.token, body: { title: "Mine" } })).status, 403);
+    assert.equal((await api.put(`/api/tickets/${ticket._id}/tasks/${task._id}`, { token: w.r1.token, body: { status: "open" } })).status, 403);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/tasks`, { token: w.adminB, body: { title: "Foreign" } })).status, 404);
   });
 
   test("a task id from another ticket is refused", async () => {
     const [task] = (await detail(w.adminA, ticket._id)).tasks;
-    const other = await raise(w.s1.token);
+    const other = await raise(w.r1.token);
     assert.equal((await api.put(`/api/tickets/${other._id}/tasks/${task._id}`, { token: w.adminA, body: { status: "open" } })).status, 404);
     assert.equal((await api.del(`/api/tickets/${other._id}/tasks/${task._id}`, { token: w.adminA })).status, 404);
   });
@@ -84,13 +86,13 @@ describe("tasks", () => {
 describe("time entries", () => {
   test("agents log time, requesters never see it, and only the author or an admin removes it", async () => {
     const group = await ok(api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: "Time desk", memberIds: [w.teacher1.user._id, w.teacher2.user._id] } }), 201);
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     await ok(api.post(`/api/tickets/${ticket._id}/assign`, { token: w.adminA, body: { groupId: group._id } }));
     const entry = await ok(api.post(`/api/tickets/${ticket._id}/time`, { token: w.teacher1.token, body: { minutes: 30, note: "Secret effort" } }), 201);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/time`, { token: w.teacher1.token, body: { minutes: 0 } })).status, 400);
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/time`, { token: w.s1.token, body: { minutes: 5 } })).status, 403);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/time`, { token: w.r1.token, body: { minutes: 5 } })).status, 403);
 
-    const asRequester = await detail(w.s1.token, ticket._id);
+    const asRequester = await detail(w.r1.token, ticket._id);
     assert.equal(asRequester.timeEntries, undefined);
     assert.ok(!JSON.stringify(asRequester).includes("Secret effort"));
 
@@ -129,7 +131,7 @@ describe("closure rules", () => {
       },
     } }));
   });
-  const make = (fields) => raise(w.studentB.token, fields);
+  const make = (fields) => raise(w.rB.token, fields);
 
   test("rules are saved per type and stage and start off", async () => {
     const config = await ok(api.get("/api/tickets/settings/config", { token: w.adminB }));
@@ -233,52 +235,52 @@ describe("closure rules", () => {
   test("reopening is never blocked", async () => {
     const ticket = await make({ type: "major_incident" });
     await ok(setStatus(w.adminB, ticket._id, "resolved"));
-    await ok(api.post(`/api/tickets/${ticket._id}/reopen`, { token: w.studentB.token }));
+    await ok(api.post(`/api/tickets/${ticket._id}/reopen`, { token: w.rB.token }));
   });
 
   test("a requester can't change the rules", async () => {
-    assert.equal((await api.put("/api/tickets/settings/config", { token: w.studentB.token, body: { closureRules: {} } })).status, 403);
+    assert.equal((await api.put("/api/tickets/settings/config", { token: w.rB.token, body: { closureRules: {} } })).status, 403);
   });
 });
 
 describe("watchers", () => {
   test("anyone who can see a ticket can watch it, and repeats and races add one entry", async () => {
-    const ticket = await raise(w.s1.token);
-    await Promise.all(Array.from({ length: 5 }, () => api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.s1.token })));
+    const ticket = await raise(w.r1.token);
+    await Promise.all(Array.from({ length: 5 }, () => api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.r1.token })));
     assert.equal((await Ticket.findById(ticket._id)).watchers.length, 1);
-    assert.equal((await detail(w.s1.token, ticket._id)).permissions.watching, true);
-    await ok(api.del(`/api/tickets/${ticket._id}/watchers/${w.s1.user._id}`, { token: w.s1.token }));
-    assert.equal((await detail(w.s1.token, ticket._id)).permissions.watching, false);
+    assert.equal((await detail(w.r1.token, ticket._id)).permissions.watching, true);
+    await ok(api.del(`/api/tickets/${ticket._id}/watchers/${w.r1.user._id}`, { token: w.r1.token }));
+    assert.equal((await detail(w.r1.token, ticket._id)).permissions.watching, false);
   });
 
   test("someone who can't see the ticket can't be added or add themselves", async () => {
-    const ticket = await raise(w.s1.token);
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminA, body: { userId: w.s2.user._id } })).status, 400);
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.s2.token })).status, 404);
+    const ticket = await raise(w.r1.token);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminA, body: { userId: w.r2.user._id } })).status, 400);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.r2.token })).status, 404);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminA, body: { userId: w.e1.user._id } })).status, 400);
     assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminB })).status, 404);
   });
 
   test("a requester can't add or remove someone else", async () => {
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     await ok(api.put(`/api/tickets/${ticket._id}`, { token: w.adminA, body: { cc: [w.teacher2.user._id] } }));
-    assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.s1.token, body: { userId: w.teacher2.user._id } })).status, 403);
+    assert.equal((await api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.r1.token, body: { userId: w.teacher2.user._id } })).status, 403);
     await ok(api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminA, body: { userId: w.teacher2.user._id } }), 201);
-    assert.equal((await api.del(`/api/tickets/${ticket._id}/watchers/${w.teacher2.user._id}`, { token: w.s1.token })).status, 403);
+    assert.equal((await api.del(`/api/tickets/${ticket._id}/watchers/${w.teacher2.user._id}`, { token: w.r1.token })).status, 403);
   });
 
   test("the list of watchers stays with agents", async () => {
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     await ok(api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminA, body: {} }), 201);
-    const seen = await detail(w.s1.token, ticket._id);
+    const seen = await detail(w.r1.token, ticket._id);
     assert.equal(seen.ticket.watchers, undefined);
-    const list = await ok(api.get("/api/tickets", { token: w.s1.token }));
+    const list = await ok(api.get("/api/tickets", { token: w.r1.token }));
     assert.ok(list.tickets.every((t) => t.watchers === undefined));
     assert.equal((await detail(w.adminA, ticket._id)).ticket.watchers.length, 1);
   });
 
   test("watchers hear about public replies, and lose that with their access", async () => {
-    const ticket = await raise(w.s1.token);
+    const ticket = await raise(w.r1.token);
     await ok(api.put(`/api/tickets/${ticket._id}`, { token: w.adminA, body: { cc: [w.teacher2.user._id] } }));
     await ok(api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.teacher2.token }), 201);
     await ok(api.put(`/api/tickets/${ticket._id}`, { token: w.adminA, body: { cc: [] } }));
@@ -290,25 +292,25 @@ describe("watchers", () => {
   });
 
   test("being a watcher never opens a ticket", async () => {
-    const ticket = await raise(w.s1.token);
-    await Ticket.updateOne({ _id: ticket._id }, { $set: { watchers: [w.s2.user._id] } });
-    assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.s2.token })).status, 404);
+    const ticket = await raise(w.r1.token);
+    await Ticket.updateOne({ _id: ticket._id }, { $set: { watchers: [w.r2.user._id] } });
+    assert.equal((await api.get(`/api/tickets/${ticket._id}`, { token: w.r2.token })).status, 404);
   });
 
   test("internal notes don't notify a requester who is watching", async () => {
-    const ticket = await raise(w.s1.token);
-    await ok(api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.s1.token }), 201);
-    const before_ = await Notification.countDocuments({ relatedId: ticket._id, userId: w.s1.user._id });
+    const ticket = await raise(w.r1.token);
+    await ok(api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.r1.token }), 201);
+    const before_ = await Notification.countDocuments({ relatedId: ticket._id, userId: w.r1.user._id });
     await ok(api.post(`/api/tickets/${ticket._id}/replies`, { token: w.adminA, body: { body: "Hidden", isNote: true } }), 201);
-    assert.equal(await Notification.countDocuments({ relatedId: ticket._id, userId: w.s1.user._id }), before_);
+    assert.equal(await Notification.countDocuments({ relatedId: ticket._id, userId: w.r1.user._id }), before_);
   });
 
   test("the watching filter lists only the caller's own", async () => {
-    const ticket = await raise(w.s1.token, { subject: "Watched by admin zz" });
+    const ticket = await raise(w.r1.token, { subject: "Watched by admin zz" });
     await ok(api.post(`/api/tickets/${ticket._id}/watchers`, { token: w.adminA }), 201);
     const mine = await ok(api.get("/api/tickets?watching=true&q=Watched by admin zz", { token: w.adminA }));
     assert.equal(mine.total, 1);
-    const theirs = await ok(api.get("/api/tickets?watching=true&q=Watched by admin zz", { token: w.s1.token }));
+    const theirs = await ok(api.get("/api/tickets?watching=true&q=Watched by admin zz", { token: w.r1.token }));
     assert.equal(theirs.total, 0);
   });
 });
@@ -343,20 +345,20 @@ describe("agent-only fields", () => {
 
   test("nobody, an agent included, raises a ticket for someone else, and bad values are refused", async () => {
     const base = { subject: "x", description: "y" };
-    const forOther = await api.post("/api/tickets", { token: w.adminC, body: { ...base, requesterId: w.s1.user._id } });
+    const forOther = await api.post("/api/tickets", { token: w.adminC, body: { ...base, requesterId: w.r1.user._id } });
     assert.equal(forOther.status, 201);
-    assert.notEqual(forOther.body.requesterId, w.s1.user._id, "the requester is always the signed-in person");
+    assert.notEqual(forOther.body.requesterId, w.r1.user._id, "the requester is always the signed-in person");
     assert.equal((await api.post("/api/tickets", { token: w.adminC, body: { ...base, plannedStartAt: "2030-01-02", plannedEndAt: "2030-01-01" } })).status, 400);
     assert.equal((await api.post("/api/tickets", { token: w.adminC, body: { ...base, type: "major_incident", majorIncident: { incidentType: "bad" } } })).status, 400);
     assert.equal((await api.post("/api/tickets", { token: w.e1.token, body: { ...base, requesterId: w.e2.user._id } })).body.requesterId, w.e1.user._id);
   });
 
   test("a ticket linked to something the requester can't see doesn't show it", async () => {
-    const mine = await raise(w.s1.token);
-    const other = await raise(w.s2.token, { subject: "Someone else's trouble" });
+    const mine = await raise(w.r1.token);
+    const other = await raise(w.r2.token, { subject: "Someone else's trouble" });
     await ok(api.post(`/api/tickets/${mine._id}/related`, { token: w.adminA, body: { ticketId: other._id } }), 201);
     await ok(api.put(`/api/tickets/${other._id}`, { token: w.adminA, body: { parentId: mine._id } }));
-    const seen = await detail(w.s1.token, mine._id);
+    const seen = await detail(w.r1.token, mine._id);
     assert.ok(!JSON.stringify(seen).includes("Someone else's trouble"));
   });
 });

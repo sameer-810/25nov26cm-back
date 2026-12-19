@@ -3,6 +3,7 @@ const WhatsappNotification = require("../models/WhatsappNotification");
 const AttendancePolicy = require("../models/AttendancePolicy");
 const Organization = require("../models/Organization");
 const User = require("../models/User");
+const Attendance = require("../models/Attendance");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
@@ -39,13 +40,30 @@ router.get("/notifications", ...roleMiddleware(...STAFF), asyncHandler(async (re
     if (startDate) filter.date.$gte = String(startDate);
     if (endDate) filter.date.$lte = String(endDate);
   }
+  // Absent students only: never teachers or other staff, and never another status.
   const scope = await visibleUserIds(req.user);
-  if (scope) filter.userId = { $in: scope };
+  const students = await User.find({ organizationId, role: "student", ...(scope ? { _id: { $in: scope } } : {}) }).distinct("_id");
+  filter.userId = { $in: students };
+  filter.attendanceStatus = "absent";
 
-  const notifications = await WhatsappNotification.find(filter)
+  const found = await WhatsappNotification.find(filter)
     .sort({ createdAt: -1 })
-    .limit(limit)
+    .limit(1000)
     .populate("userId", "firstName lastName username role");
+  // Shown only while the day's attendance record still says absent (a later Present takes them off),
+  // and once per student per day even if older duplicates exist.
+  const stillAbsent = new Set((await Attendance.find({
+    organizationId, status: "absent",
+    userId: { $in: [...new Set(found.map((n) => String(n.userId?._id || n.userId)))] },
+    date: { $in: [...new Set(found.map((n) => n.date))] },
+  }).select("userId date").lean()).map((a) => `${a.userId}:${a.date}`));
+  const seen = new Set();
+  const notifications = found.filter((n) => {
+    const key = `${n.userId?._id || n.userId}:${n.date}`;
+    if (!n.userId?._id || !stillAbsent.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, limit);
   return res.json(notifications);
 }));
 
@@ -129,10 +147,15 @@ router.put("/config", ...roleMiddleware("org_admin"), asyncHandler(async (req, r
 
 const STATUS_LABELS = { present: "Present", late: "Late", absent: "Absent", pending: "Pending Approval", half_day: "Half Day" };
 
+// Only an absent student gets a notification, and only one per day: marking them absent again
+// returns the one already there (with its sent ticks) instead of adding another.
 async function createAttendanceNotification(userId, organizationId, status, date, time) {
   try {
-    const user = await User.findOne({ _id: userId, organizationId });
+    if (status !== "absent") return null;
+    const user = await User.findOne({ _id: userId, organizationId, role: "student" });
     if (!user) return null;
+    const existing = await WhatsappNotification.findOne({ organizationId, userId, date, attendanceStatus: "absent" });
+    if (existing) return existing;
 
     const config = await loadConfig(organizationId);
     const studentName = `${user.firstName} ${user.lastName}`;

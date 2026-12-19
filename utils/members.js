@@ -76,6 +76,16 @@ async function assertEmailAvailable(email, exceptUserId) {
   if (taken.length) throw httpError(409, "A user with this email already exists");
 }
 
+// A new username for an existing person: same rules as when the account is created (no spaces,
+// lower case), and taken by nobody else in any database, since sign-in looks across all of them.
+async function cleanNewUsername(value, exceptUserId) {
+  const username = text(value, 64).toLowerCase();
+  if (!username || /\s/.test(username)) throw httpError(400, "A username without spaces is required");
+  const taken = await findAcrossDatabases("User", { username, _id: { $ne: exceptUserId } }, "_id");
+  if (taken.length) throw httpError(409, `The username "${username}" is already taken. Choose another one.`);
+  return username;
+}
+
 // The number the fingerprint machine shows for the member, stored without zero padding.
 function biometricIdFrom(value) {
   const id = normalizeBiometricId(text(value, 24));
@@ -217,6 +227,6 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
 }
 
 module.exports = { STUDENTS_VIA_ADMISSIONS,
-  generateTempPassword, text, resolveRole, assertOrgMember, assertDepartment, assertEmailAvailable,
+  generateTempPassword, text, resolveRole, assertOrgMember, assertDepartment, assertEmailAvailable, cleanNewUsername,
   biometricIdFrom, assertBiometricIdAvailable, createMember, assertEducation,
 };

@@ -171,21 +171,19 @@ describe("attendance with check-ins", () => {
 });
 
 describe("recovery", () => {
-  test("lists each missed topic once, for the teacher's students only", async () => {
-    const list = await ok(api.get(`/api/progress/recovery?batchId=${batch._id}`, { token: w.teacher1.token }));
-    assert.deepEqual(list.map((t) => `${t.studentId.lastName}:${t.attendanceStatus}`).sort(), ["Q:rejected", "R:absent"]);
-    assert.equal(list[0].originalLectureId.title, "Quadratic equations");
-    assert.equal((await ok(api.get("/api/progress/recovery", { token: w.teacher2.token }))).length, 0, "another teacher's students stay hidden");
+  test("the Student Progress page's own endpoints are gone; the profile still shows what needs a make-up", async () => {
+    for (const url of [`/api/progress/recovery?batchId=${batch._id}`, "/api/progress/students", `/api/progress/export.xlsx?batchId=${batch._id}`, "/api/student-progress"]) {
+      assert.equal((await api.get(url, { token: w.teacher1.token })).status, 404, url);
+    }
+    const r = await ok(api.get(`/api/progress/students/${R.user._id}`, { token: w.teacher1.token }));
+    assert.equal(r.topics[0].recoveryRequired, true);
   });
 
-  test("a recovery completes only that student's topic and keeps the absence", async () => {
-    const list = await ok(api.get(`/api/progress/recovery?studentId=${R.user._id}`, { token: w.teacher1.token }));
-    assert.equal(list.length, 1);
-    const topicId = list[0]._id;
-    const body = { date: lecture.date, startTime: "16:00", durationMinutes: 40, topicTaught: "Factorisation recap" };
-    assert.equal((await api.post(`/api/progress/recovery/${topicId}`, { token: w.adminB, body })).status, 404, "never across organizations");
-    const [one, two] = await Promise.all([api.post(`/api/progress/recovery/${topicId}`, { token: w.teacher1.token, body }), api.post(`/api/progress/recovery/${topicId}`, { token: w.teacher1.token, body })]);
-    assert.deepEqual([one.status, two.status].sort(), [201, 409], "a recovery is recorded once");
+  test("a make-up from the lecture completes only that student's topic and keeps the absence", async () => {
+    const body = { studentId: R.user._id, date: lecture.date, startTime: "16:00", durationMinutes: 40, topicTaught: "Factorisation recap" };
+    assert.equal((await api.post(`/api/lectures/${lecture._id}/makeup`, { token: w.adminB, body })).status, 404, "never across organizations");
+    const [one, two] = await Promise.all([api.post(`/api/lectures/${lecture._id}/makeup`, { token: w.teacher1.token, body }), api.post(`/api/lectures/${lecture._id}/makeup`, { token: w.teacher1.token, body })]);
+    assert.deepEqual([one.status, two.status].sort(), [201, 409], "a make-up is recorded once");
     const made = [one, two].find((x) => x.status === 201).body;
     assert.equal(made.kind, "makeup");
     assert.equal(made.durationMinutes, 40);

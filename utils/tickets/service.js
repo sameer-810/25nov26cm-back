@@ -19,7 +19,7 @@ const { getConfig, firstStatusOfType } = require("./config");
 const { applySla, applyStatus, recordEvent } = require("./lifecycle");
 const { deliver, workers, watcherIds } = require("./notify");
 const { runAutomations, applyAction } = require("./automation");
-const { ASSIGNEE_ROLES, WORK_FIELDS, worksTickets, isRequester, userAccess, assertNoStudents } = require("./access");
+const { ASSIGNEE_ROLES, WORK_FIELDS, isRequester, userAccess, assertNoStudents } = require("./access");
 const { nextAgent } = require("./assignment");
 const { cleanPlanned, cleanMajorIncident, cleanCustomFields } = require("./fields");
 const { isMailEnabled, sendMail } = require("../mailer");
@@ -242,7 +242,6 @@ async function assertAssignee(agentId, organizationId, actor) {
   const [id] = await assertOrgUsers(agentId, organizationId, "Assignee");
   const person = await User.findById(id).select(WORK_FIELDS).lean();
   if (!ASSIGNEE_ROLES.includes(person.role)) throw httpError(400, person.role === "student" ? "Students can't be assigned tickets" : "That person can't be assigned tickets");
-  if (!worksTickets(person)) throw httpError(400, "This member hasn't been given Work Assigned Tickets");
   if (actor?.role === "manager") await assertManagerMayAssign(actor, id);
   return id;
 }

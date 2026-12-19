@@ -27,11 +27,13 @@ const organizationSchema = new mongoose.Schema(
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     // Set when the admin finishes the role cleanup: only Admin, Teacher and Student can be given.
     coreRolesOnly: { type: Boolean, default: false },
-    // What Manager and Employee start with in this organization, when the admin has edited them in
-    // Settings. Absent = the built-in defaults (utils/permissions.js).
+    // What Manager, Employee, Teacher and Student start with in this organization, when the admin has
+    // edited them in Settings. Absent = the built-in defaults (utils/permissions.js).
     rolePermissions: {
       manager: { type: [String], default: undefined },
       employee: { type: [String], default: undefined },
+      teacher: { type: [String], default: undefined },
+      student: { type: [String], default: undefined },
     },
     features: {
       attendance: { type: Boolean, default: true },

@@ -86,11 +86,12 @@ const IMAGE_LIMIT = [{ width: 2000, height: 2000, crop: "limit", quality: "auto:
 // Uploads a buffer and returns { url, publicId }. `folder` is relative to the
 // root folder. Public images get a random, unguessable name; private files
 // ("authenticated") are reachable only through URLs signed by the backend.
-async function uploadBuffer(buffer, { folder, resourceType = "image", type = "upload", publicId }) {
+async function uploadBuffer(buffer, { folder, resourceType = "image", type = "upload", publicId, timeout }) {
   const id = `${rootFolder()}/${folder}/${publicId || randomName()}`;
   const account = await uploadAccount(folder);
   const options = {
     resource_type: resourceType, type, public_id: id, overwrite: false,
+    ...(timeout ? { timeout } : {}),
     ...(resourceType === "image" && type === "upload" ? { transformation: IMAGE_LIMIT } : {}),
     ...(account ? account.options : {}),
   };
@@ -99,7 +100,11 @@ async function uploadBuffer(buffer, { folder, resourceType = "image", type = "up
       .upload_stream(options, (err, result) => {
         if (err) {
           console.error(`[cloudinary] Upload to ${id} failed${account ? " (organization account)" : ""}:`, err.message);
-          return reject(httpError(502, "Upload to file storage failed"));
+          // No HTTP status: Cloudinary was never reached (network, DNS). 499: the SDK gave up waiting.
+          const message = !err.http_code ? "File storage (Cloudinary) could not be reached. Try again"
+            : err.http_code === 499 ? "File storage (Cloudinary) did not finish the upload in time. Try again"
+              : "Upload to file storage (Cloudinary) failed. Try again";
+          return reject(httpError(502, message));
         }
         resolve({ url: result.secure_url, publicId: account ? `${TENANT}${account.cloudName}/${result.public_id}` : result.public_id });
       })

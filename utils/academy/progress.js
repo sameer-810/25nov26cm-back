@@ -282,7 +282,6 @@ async function assignedLectureCounts(organizationId, studentId, batchIds, range)
   return Object.fromEntries(rows.map((r) => [String(r._id), r.n]));
 }
 
-// Topics the given students missed and haven't recovered yet, oldest first, for the recovery list.
 // The pending topics of lectures a student missed (absent, or check-in denied): they need a make-up.
 async function recoveryQuery(organizationId, studentIds, batchId) {
   const missedRecords = await LectureAttendance.find({ organizationId, kind: "regular", status: { $in: MISSED }, ...(studentIds ? { studentId: { $in: studentIds } } : {}), ...(batchId ? { batchId } : {}) })
@@ -290,18 +289,6 @@ async function recoveryQuery(organizationId, studentIds, batchId) {
   if (!missedRecords.length) return null;
   const filter = { organizationId, status: "pending", $or: missedRecords.map((a) => ({ studentId: a.studentId, originalLectureId: a.lectureId })) };
   return { missedRecords, filter };
-}
-
-async function pendingRecoveries(organizationId, studentIds, { batchId } = {}) {
-  const found = await recoveryQuery(organizationId, studentIds, batchId);
-  if (!found) return [];
-  const status = new Map(found.missedRecords.map((a) => [`${a.studentId}:${a.lectureId}`, a.status]));
-  const topics = await StudentTopic.find(found.filter)
-    .populate("studentId", "firstName lastName username userId photoUrl")
-    .populate("lecturerId", "firstName lastName")
-    .populate({ path: "originalLectureId", select: "title subject portion date startTime batchId", populate: { path: "batchId", select: "batchName" } })
-    .sort({ originalDate: 1 }).limit(1000).lean();
-  return topics.map((t) => ({ ...t, attendanceStatus: status.get(`${t.studentId?._id}:${t.originalLectureId?._id}`) || "absent" }));
 }
 
 // How many topics await a make-up, without loading them (dashboard counts).
@@ -312,6 +299,6 @@ async function pendingRecoveryCount(organizationId, batchIds) {
 }
 
 module.exports = { teacherStudentIds,
-  coveredIds, lectureTopics, resyncLectureTopics, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveries, pendingRecoveryCount,
+  coveredIds, lectureTopics, resyncLectureTopics, visibleStudentIds, loadStudent, markAttendance, recordMakeup, studentProgress, pendingRecoveryCount,
   lectureStudentIds, checkInsFor, note, nameOf,
 };

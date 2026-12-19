@@ -169,7 +169,7 @@ router.post("/", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) =
   res.status(201).json(await withPermissions(role));
 }));
 
-// Edits what Manager or Employee start with in this organization. { permissions: [keys] } sets the
+// Edits what Manager, Employee, Teacher or Student start with in this organization. { permissions: [keys] } sets the
 // list, { reset: true } goes back to the built-in defaults. Everyone with that main role is updated
 // at once; their own exceptions stay. The old list goes in the log so it can be put back.
 router.put("/system/:name", ...roleMiddleware("org_admin"), asyncHandler(async (req, res) => {

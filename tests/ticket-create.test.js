@@ -3,7 +3,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
-const { startServer, makeClient, buildWorld, createUser, hasCloudinary } = require("./helpers");
+const { startServer, makeClient, buildWorld, addRequesters, createUser, hasCloudinary } = require("./helpers");
 const { encrypt } = require("../utils/leads");
 
 let server;
@@ -38,7 +38,7 @@ const categoryNamed = async (token, name) => (await meta(token)).categories.find
 before(async () => {
   server = await startServer({ TENANT_ROUTE_TTL_MS: "300" });
   api = makeClient(server.baseUrl);
-  w = await buildWorld(api);
+  w = await addRequesters(api, await buildWorld(api));
   teacherB = await createUser(api, w.adminB, { username: `tb${w.tag}`, firstName: "Tea", lastName: "Bee", role: "teacher" });
   await meta(w.adminA);
   await meta(w.adminB);
@@ -61,12 +61,12 @@ after(async () => {
 });
 
 const orgs = () => [
-  { label: "shared database", admin: w.adminA, student: w.s1.token, staff: w.teacher1 },
-  { label: "own database", admin: w.adminB, student: w.studentB.token, staff: teacherB },
+  { label: "shared database", admin: w.adminA, requester: w.r1.token, staff: w.teacher1 },
+  { label: "own database", admin: w.adminB, requester: w.rB.token, staff: teacherB },
 ];
 
 describe("raising a ticket", () => {
-  test("every listed category is accepted, for an admin and a student", async () => {
+  test("every listed category is accepted, for an admin and a non-admin requester", async () => {
     for (const org of orgs()) {
       const { categories } = await meta(org.admin);
       assert.ok(categories.some((c) => c.name === "Other"), org.label);
@@ -74,8 +74,8 @@ describe("raising a ticket", () => {
         const ticket = await created(raise(org.admin, { categoryId: c._id }));
         assert.equal(String(ticket.categoryId?._id || ticket.categoryId), c._id, `${org.label} ${c.name}`);
       }
-      const other = await categoryNamed(org.student, "Other");
-      await created(raise(org.student, { categoryId: other._id }));
+      const other = await categoryNamed(org.requester, "Other");
+      await created(raise(org.requester, { categoryId: other._id }));
     }
   });
 

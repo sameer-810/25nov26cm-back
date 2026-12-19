@@ -1,12 +1,13 @@
-// Students raise tickets only as themselves and never reach another student's ticket.
+// Students have no Tickets: they can't open, raise, reply to or update any ticket, through the
+// page or the API, and they are never offered or accepted as assignees, agents or copies.
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
-const { startServer, makeClient, buildWorld } = require("./helpers");
+const { startServer, makeClient, buildWorld, createUser } = require("./helpers");
 
 let server;
 let api;
 let w;
-let mine; // s1's ticket
+let staffTicket; // raised by teacher1
 
 before(async () => {
   server = await startServer();
@@ -20,62 +21,57 @@ after(async () => {
 
 const raise = (token, body) => api.post("/api/tickets", { token, body: { subject: "Projector broken", description: "Room 4 projector shows no image", urgency: "medium", impact: "low", ...body } });
 
-describe("student tickets", () => {
-  test("a student's ticket is always their own, whatever requester they send", async () => {
-    const res = await raise(w.s1.token, { requesterId: w.s2.user._id });
+describe("students and tickets", () => {
+  test("a student is refused everywhere in Tickets, and their permissions say so", async () => {
+    const res = await raise(w.teacher1.token);
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    mine = res.body;
-    const { ticket } = (await api.get(`/api/tickets/${mine._id}`, { token: w.s1.token })).body;
-    assert.equal(String(ticket.requesterId?._id || ticket.requesterId), w.s1.user._id);
-    assert.equal(String(mine.organizationId?._id || mine.organizationId), w.A.organization._id);
-  });
-
-  test("another student can't open, list, search, reply to, reopen or download it", async () => {
-    assert.equal((await api.get(`/api/tickets/${mine._id}`, { token: w.s2.token })).status, 404);
-    const list = await api.get("/api/tickets?q=Projector", { token: w.s2.token });
-    assert.equal(list.status, 200);
-    assert.ok(!(list.body.tickets || list.body).some((t) => t._id === mine._id));
-    for (const filter of [`requesterId=${w.s1.user._id}`, "state=all", "watching=false"]) {
-      const res = await api.get(`/api/tickets?${filter}`, { token: w.s2.token });
-      assert.ok(!(res.body.tickets || res.body || []).some?.((t) => t._id === mine._id), filter);
+    staffTicket = res.body;
+    const refused = [
+      api.get("/api/tickets", { token: w.s1.token }),
+      raise(w.s1.token),
+      api.get("/api/tickets/meta", { token: w.s1.token }),
+      api.get("/api/tickets/people?q=Tea", { token: w.s1.token }),
+      api.get(`/api/tickets/${staffTicket._id}`, { token: w.s1.token }),
+      api.post(`/api/tickets/${staffTicket._id}/replies`, { token: w.s1.token, body: { body: "Me too" } }),
+      api.put(`/api/tickets/${staffTicket._id}`, { token: w.s1.token, body: { subject: "Changed" } }),
+      api.get("/api/tickets/views", { token: w.s1.token }),
+    ];
+    for (const r of await Promise.all(refused)) {
+      assert.equal(r.status, 403, JSON.stringify(r.body));
+      assert.equal(r.body.message, "Tickets are not available to students");
     }
-    assert.notEqual((await api.post(`/api/tickets/${mine._id}/replies`, { token: w.s2.token, body: { body: "me too" } })).status, 201);
-    assert.notEqual((await api.post(`/api/tickets/${mine._id}/reopen`, { token: w.s2.token, body: {} })).status, 200);
-    assert.notEqual((await api.put(`/api/tickets/${mine._id}`, { token: w.s2.token, body: { subject: "hijacked" } })).status, 200);
-    assert.notEqual((await api.post(`/api/tickets/${mine._id}/watchers`, { token: w.s2.token, body: {} })).status, 200);
+    assert.equal((await api.get("/api/auth/me", { token: w.s1.token })).body.permissions.tickets, false);
+    assert.equal((await api.get("/api/auth/me", { token: w.teacher1.token })).body.permissions.tickets, true);
   });
 
-  test("the owner sees it and its replies; a student from another organization can't reach it", async () => {
-    assert.equal((await api.post(`/api/tickets/${mine._id}/replies`, { token: w.s1.token, body: { body: "Still broken" } })).status, 201);
-    const own = await api.get(`/api/tickets/${mine._id}`, { token: w.s1.token });
-    assert.equal(own.status, 200);
-    assert.equal((await api.get(`/api/tickets/${mine._id}`, { token: w.studentB.token })).status, 404);
+  test("the assignee list holds every non-student, Member accounts included, and never a student", async () => {
+    const member = await createUser(api, w.adminA, { username: `tm${w.tag}`, firstName: "Mem", lastName: "Ber", role: "member" }, { tools: false });
+    const meta = await api.get("/api/tickets/meta", { token: w.teacher1.token });
+    assert.equal(meta.status, 200, JSON.stringify(meta.body));
+    const ids = meta.body.assignees.map((p) => p._id);
+    assert.ok(![w.s1.user._id, w.s2.user._id].some((id) => ids.includes(id)), "no students");
+    assert.ok([w.teacher2.user._id, member.user._id].every((id) => ids.includes(id)), "teachers and Member accounts");
+
+    // A Member account is assigned a ticket and works it: open, reply, change status.
+    assert.equal((await api.post(`/api/tickets/${staffTicket._id}/assign`, { token: w.adminA, body: { agentId: member.user._id } })).status, 200);
+    assert.equal((await api.get(`/api/tickets/${staffTicket._id}`, { token: member.token })).status, 200);
+    assert.equal((await api.post(`/api/tickets/${staffTicket._id}/replies`, { token: member.token, body: { body: "On it" } })).status, 201);
+    const raised = await raise(member.token, { subject: "Member's own" });
+    assert.equal(raised.status, 201, "a Member account raises tickets too");
   });
 
-  test("no other student can be copied on a ticket, by a student or by staff", async () => {
-    // The Create Ticket form has no CC: a cc sent anyway is ignored.
-    const ignored = await raise(w.s1.token, { cc: [w.s2.user._id] });
-    assert.equal(ignored.status, 201);
-    assert.deepEqual(ignored.body.cc, []);
-    assert.equal((await api.put(`/api/tickets/${mine._id}`, { token: w.adminA, body: { cc: [w.s2.user._id] } })).status, 400);
-    assert.equal((await api.put(`/api/tickets/${mine._id}`, { token: w.adminA, body: { cc: [w.teacher1.user._id] } })).status, 200); // staff may be copied
-  });
-
-  test("students can't be made agents: not in groups, not as assignee, not as a category's agent", async () => {
-    const group = await api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: `G${w.tag}`, memberIds: [w.s2.user._id] } });
-    assert.equal(group.status, 400);
+  test("students can't be made agents, assignees or copies, by anyone", async () => {
+    assert.equal((await api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: `G${w.tag}`, memberIds: [w.s2.user._id] } })).status, 400);
     assert.equal((await api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: `G2${w.tag}`, leadId: w.s2.user._id } })).status, 400);
-    assert.equal((await api.post(`/api/tickets/${mine._id}/assign`, { token: w.adminA, body: { agentId: w.s2.user._id } })).status, 400);
+    assert.equal((await api.post(`/api/tickets/${staffTicket._id}/assign`, { token: w.adminA, body: { agentId: w.s2.user._id } })).status, 400);
     assert.equal((await api.post("/api/tickets/settings/categories", { token: w.adminA, body: { name: `C${w.tag}`, agentId: w.s2.user._id } })).status, 400);
+    assert.equal((await api.put(`/api/tickets/${staffTicket._id}`, { token: w.adminA, body: { cc: [w.s2.user._id] } })).status, 400);
+    assert.equal((await raise(w.teacher1.token, { agentId: w.s1.user._id })).status, 400, "not as the assignee of a new ticket either");
     const staff = await api.post("/api/tickets/settings/groups", { token: w.adminA, body: { name: `G3${w.tag}`, memberIds: [w.teacher1.user._id] } });
     assert.equal(staff.status, 201, JSON.stringify(staff.body));
   });
 
-  test("a student's ticket screen lists no other students", async () => {
-    const meta = await api.get("/api/tickets/meta", { token: w.s1.token });
-    assert.equal(meta.status, 200);
-    assert.equal(meta.body.isAgent, false);
-    assert.ok(!meta.body.assignees.some((p) => p._id === w.s2.user._id));
-    assert.equal((await api.get("/api/tickets/people?q=Stu", { token: w.s1.token })).status, 403);
+  test("another organization never reaches these tickets", async () => {
+    assert.equal((await api.get(`/api/tickets/${staffTicket._id}`, { token: w.adminB })).status, 404);
   });
 });
