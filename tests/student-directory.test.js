@@ -42,8 +42,9 @@ after(async () => {
 });
 
 describe("seeing students", () => {
+  let all;
   test("an admin sees every student, with search and filters", async () => {
-    const all = await ok(directory(w.adminA));
+    all = await ok(directory(w.adminA));
     assert.deepEqual(ids(all.students), [w.s1.user._id, w.s2.user._id].sort());
     assert.equal(all.canAssign, true);
     assert.deepEqual(ids((await ok(directory(w.adminA, `?q=${encodeURIComponent(`s1${w.tag}`)}`))).students), [w.s1.user._id]);
@@ -52,6 +53,16 @@ describe("seeing students", () => {
     assert.equal((await ok(directory(w.adminA, `?courseId=${course._id}`))).students.length, 2);
     const s1 = all.students.find((s) => s._id === w.s1.user._id);
     assert.deepEqual(s1.batches.map((b) => b.batchName), ["Dir A"]);
+  });
+
+  test("rows per page can be 10, 50, 100 or 500; anything else means 50", async () => {
+    assert.equal(all.limit, 50);
+    const paged = await ok(directory(w.adminA, "?limit=10"));
+    assert.equal(paged.limit, 10);
+    assert.equal(paged.students.length, 2);
+    assert.equal((await ok(directory(w.adminA, "?limit=500"))).limit, 500);
+    assert.equal((await ok(directory(w.adminA, "?limit=7"))).limit, 50);
+    assert.equal((await ok(directory(w.adminA, "?limit=100000"))).limit, 50);
   });
 
   test("a teacher sees only their own students until given All Students", async () => {

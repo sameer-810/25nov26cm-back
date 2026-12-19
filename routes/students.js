@@ -17,6 +17,8 @@ const { exportWorkbook, importStudentSheet } = require("../utils/academy/student
 const { studentScope, assertDirectoryAccess, canAssignStudents, canEditStudents, assertVisibleStudents } = require("../utils/academy/studentAccess");
 
 const router = express.Router();
+// Rows per page the directory offers; 50 unless the page asks for another of these.
+const PAGE_SIZES = [10, 50, 100, 500];
 const PAGE_SIZE = 50;
 const MAX_BULK = 500;
 const name = (u) => (u ? `${u.firstName} ${u.lastName === "-" ? "" : u.lastName}`.trim() : "");
@@ -115,12 +117,13 @@ router.get("/", asyncHandler(async (req, res) => {
   const sortField = { userId: "userId", username: "username" }[req.query.sort];
   const order = sortField ? { [sortField]: direction, firstName: 1, lastName: 1 } : { firstName: direction, lastName: direction };
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const size = PAGE_SIZES.includes(Number(req.query.limit)) ? Number(req.query.limit) : PAGE_SIZE;
   const [total, students] = await Promise.all([
     User.countDocuments(filter),
     User.find(filter).select("firstName lastName username userId isActive course courseIds assignedTeacher certificate")
       .populate("assignedTeacher", "firstName lastName").sort(order)
       .collation({ locale: "en", numericOrdering: true, strength: 2 })
-      .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).lean(),
+      .skip((page - 1) * size).limit(size).lean(),
   ]);
   const batches = await Batch.find({ organizationId, isActive: true, students: { $in: students.map((s) => s._id) } })
     .select("batchName students courseId").lean();
@@ -139,7 +142,8 @@ router.get("/", asyncHandler(async (req, res) => {
     }),
     total,
     page,
-    pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+    pages: Math.max(1, Math.ceil(total / size)),
+    limit: size,
     canAssign: canAssignStudents(user),
     canEdit: canEditStudents(user),
   });
