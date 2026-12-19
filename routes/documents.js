@@ -2,7 +2,6 @@ const express = require("express");
 const fs = require("fs");
 const path = require("path");
 const docx = require("docx");
-const PizZip = require("pizzip");
 const DocumentTemplate = require("../models/DocumentTemplate");
 const SalaryStructure = require("../models/SalaryStructure");
 const OrganizationAssets = require("../models/OrganizationAssets");
@@ -13,46 +12,23 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { canManageRole } = require("../utils/roles");
 const { logActivity } = require("../utils/activityLogger");
-const { escapeHtml, escapeXml, safeFilename, resolveUploadPath } = require("../utils/uploads");
-const { SYSTEM_KEYS, readTemplateFile } = require("../utils/documentTemplates");
+const { escapeHtml, safeFilename, resolveUploadPath } = require("../utils/uploads");
+const { IMAGE_KEYS, SYSTEM_KEYS, readTemplateFile } = require("../utils/documentTemplates");
+const { KEY, fillHtml, fillDocx, findPlaceholders, htmlValue, docxValue } = require("../utils/placeholders");
 
 const router = express.Router();
 router.use(authMiddleware);
 
-// Values the caller may never override: computed totals and trusted images.
-const PROTECTED_KEYS = new Set(["totalEarnings", "totalDeductions", "netSalary", "signature", "stamp", "organization"]);
-const RAW_HTML_KEYS = new Set(["signature", "stamp"]);
-const WORD_PARTS = /^word\/(document|header\d*|footer\d*)\.xml$/;
 const MAX_VALUE_LENGTH = 2000;
 
-// Every substituted value is escaped for the target syntax; only the
-// server-built signature/stamp image tags are inserted as markup.
-function fillPlaceholders(text, data, escape, rawKeys = RAW_HTML_KEYS) {
-  return text.replace(/\{\{(\w+)\}\}/g, (_, key) => {
-    if (data[key] === undefined) return "";
-    return rawKeys.has(key) ? String(data[key]) : escape(data[key]);
-  });
-}
-
-function normalizeXmlPlaceholders(xml) {
-  let result = xml.replace(/\{\{(?:[^}]|<[^>]+>)*\}\}/g, (m) => m.replace(/<[^>]+>/g, ""));
-  result = result.replace(/\{(<[^>]+>)\{([^}]*)\}(<[^>]+>)\}/g, "{{$2}}");
-  result = result.replace(/\{\{([^}]*)(<[^>]+>)([^}]*)\}\}/g, "{{$1$3}}");
-  return result;
-}
-
-function extractNonSystemPlaceholders(text) {
-  const matches = text.match(/\{\{(\w+)\}\}/g) || [];
-  return [...new Set(matches.map((m) => m.replace(/\{\{|\}\}/g, "")))].filter((k) => !SYSTEM_KEYS.has(k));
-}
-
-// Accepts only a plain object of short string/number values with word-character keys.
+// Accepts only a plain object of short string/number values whose keys are placeholder names.
+// The signature and stamp are trusted images, so a caller can never supply them.
 function sanitizeValues(input, label) {
   if (input === undefined || input === null) return {};
   if (typeof input !== "object" || Array.isArray(input)) throw httpError(400, `${label} must be an object`);
   const out = {};
   for (const [key, value] of Object.entries(input)) {
-    if (!/^\w{1,60}$/.test(key) || PROTECTED_KEYS.has(key)) continue;
+    if (!KEY.test(key) || IMAGE_KEYS.has(key)) continue;
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") continue;
     const text = String(value);
     if (text.length > MAX_VALUE_LENGTH) throw httpError(400, `${label}.${key} is too long`);
@@ -93,9 +69,9 @@ function buildPlaceholderData(targetUser, organizationName, extraData = {}) {
     date: today,
     course: "",
     duration: "",
-    ...extraData,
-    ...typedRecipient(extraData),
     organization: organizationName,
+    ...typedRecipient(extraData),
+    ...extraData,
   };
 }
 
@@ -155,10 +131,11 @@ function imageTag(dataUrl, style, alt) {
 
 function htmlToPlainLines(html) {
   return html
+    .replace(/<(head|style|script)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<\/div>/gi, "\n")
     .replace(/<\/h[1-6]>/gi, "\n").replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#123;/g, "{").replace(/&amp;/g, "&")
     .trim().split("\n").filter((l) => l.trim());
 }
 
@@ -184,24 +161,15 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
   const template = await DocumentTemplate.findOne({ _id: templateId, organizationId });
   if (!template) return res.status(404).json({ message: "Template not found" });
 
-  const customData = sanitizeValues(autoFill === false ? (req.body.values || req.body.extraData) : req.body.extraData, "values");
-  const typedName = (customData.name || "").trim();
-  if (!userId && !typedName) return res.status(400).json({ message: "Enter a name or select a member" });
-
-  if (autoFill === false) {
-    const required = template.placeholders
-      ? template.placeholders.filter((k) => !SYSTEM_KEYS.has(k))
-      : extractNonSystemPlaceholders(template.templateHTML || "");
-    const missing = required.filter((k) => !customData[k] || !String(customData[k]).trim());
-    if (missing.length > 0) return res.status(400).json({ message: `Missing required fields: ${missing.join(", ")}` });
-  }
+  const manual = autoFill === false;
+  const customData = sanitizeValues(manual ? (req.body.values || req.body.extraData) : req.body.extraData, "values");
+  if (!manual && !userId && !(customData.name || "").trim()) return res.status(400).json({ message: "Enter a name or select a member" });
 
   const targetUser = userId ? await User.findOne({ _id: userId, organizationId }) : null;
   if (userId && !targetUser) return res.status(404).json({ message: "User not found" });
   if (targetUser && String(targetUser._id) !== String(req.user._id) && !canManageRole(role, targetUser.role)) {
     return res.status(403).json({ message: "You cannot generate documents for this user" });
   }
-  await logActivity(req.user._id, organizationId, "document_generated", `${template.title} for ${typedName || targetUser.username || targetUser.email}`.slice(0, 500), req.ip);
 
   let salaryPlaceholders = {};
   if (salaryStructureId) {
@@ -212,6 +180,22 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
     // Inputs first, computed totals last, so inputs can never forge a total.
     salaryPlaceholders = { ...inputs, ...calculateSalary(structure.components, inputs) };
   }
+
+  const file = await readTemplateFile(template);
+  if (!file) return res.status(404).json({ message: "The template file could not be found" });
+
+  // Typed by hand: every placeholder needs a value, so none can be left unresolved without notice.
+  // A caller that names a member may leave out what the member's record supplies.
+  if (manual) {
+    const given = { ...customData, ...salaryPlaceholders };
+    const missing = findPlaceholders(file, template.templateType).filter((key) =>
+      !IMAGE_KEYS.has(key) && !(userId && SYSTEM_KEYS.has(key)) && !(Object.hasOwn(given, key) && given[key].trim()));
+    if (missing.length > 0) return res.status(400).json({ message: `Missing required fields: ${missing.join(", ")}` });
+  }
+
+  const recipient = Object.keys(customData).find((key) => /^(full|employee|student|candidate|recipient|intern)?name$/i.test(key.replace(/[^a-z]/gi, "")) && customData[key].trim());
+  const madeFor = recipient ? customData[recipient].trim() : targetUser?.username || targetUser?.email;
+  await logActivity(req.user._id, organizationId, "document_generated", `${template.title}${madeFor ? ` for ${madeFor}` : ""}`.slice(0, 500), req.ip);
 
   const organization = await Organization.findById(organizationId).select("name").lean();
   const placeholders = buildPlaceholderData(targetUser, organization?.name || "", { ...customData, ...salaryPlaceholders });
@@ -228,17 +212,10 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
     stamp: assets?.stampUrl ? "[STAMP]" : "",
   };
 
-  const file = await readTemplateFile(template);
-  if (!file) return res.status(404).json({ message: "The template file could not be found" });
+  const valueOf = (data, key) => (Object.hasOwn(data, key) ? data[key] : "");
 
   if (template.templateType === "docx") {
-    const zip = new PizZip(file);
-    for (const name of Object.keys(zip.files)) {
-      if (!WORD_PARTS.test(name)) continue;
-      const content = normalizeXmlPlaceholders(zip.files[name].asText());
-      zip.file(name, fillPlaceholders(content, textPlaceholders, escapeXml, new Set()));
-    }
-    const output = zip.generate({ type: "nodebuffer", compression: "DEFLATE" });
+    const output = fillDocx(file, (key) => docxValue(valueOf(textPlaceholders, key)));
     return sendAttachment(res, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", `${fileTitle}.docx`, output);
   }
 
@@ -248,7 +225,7 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
   if (!htmlContent) return res.status(400).json({ message: "Template has no content" });
 
   if (format === "docx") {
-    const lines = htmlToPlainLines(fillPlaceholders(htmlContent, textPlaceholders, escapeHtml, new Set()));
+    const lines = htmlToPlainLines(fillHtml(htmlContent, (key) => htmlValue(valueOf(textPlaceholders, key))));
     const wordDoc = new docx.Document({
       sections: [{
         properties: {},
@@ -262,7 +239,9 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
     return sendAttachment(res, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", `${fileTitle}.docx`, buffer);
   }
 
-  const filledHTML = fillPlaceholders(htmlContent, placeholders, escapeHtml);
+  const filledHTML = fillHtml(htmlContent, (key) =>
+    // Only the server-built signature and stamp image tags go in as markup.
+    (IMAGE_KEYS.has(key) ? placeholders[key] : htmlValue(valueOf(placeholders, key))));
   // A complete page (a designed certificate) keeps its own layout; a fragment gets the default page.
   if (/<html[\s>]/i.test(filledHTML)) return sendAttachment(res, "text/html; charset=utf-8", `${fileTitle}.html`, filledHTML);
   const styledHTML = `<!DOCTYPE html>

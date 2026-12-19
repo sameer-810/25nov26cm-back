@@ -111,7 +111,7 @@ describe("document templates on Cloudinary", { skip }, () => {
     assert.equal(created.status, 201, JSON.stringify(created.body));
     assert.ok(created.body.filePublicId);
     const keys = await api.get(`/api/document-templates/${created.body._id}/placeholders`, { token: w.adminA });
-    assert.deepEqual(keys.body.placeholders, ["note"]);
+    assert.deepEqual(keys.body.placeholders, ["name", "note"]);
     const missing = await generate(created.body._id, { autoFill: false, values: {} });
     assert.equal(missing.status, 400);
     assert.match(missing.body.message, /note/);
@@ -124,7 +124,7 @@ describe("document templates on Cloudinary", { skip }, () => {
     const res = await upload(docx("Hello {{name}}, ref {{refNo}}"), "letter.docx", DOCX_MIME);
     assert.equal(res.status, 201, JSON.stringify(res.body));
     const keys = await api.get(`/api/document-templates/${res.body._id}/placeholders`, { token: w.adminA });
-    assert.deepEqual(keys.body.placeholders, ["refNo"]);
+    assert.deepEqual(keys.body.placeholders, ["name", "refNo"]);
     const out = await generate(res.body._id, { extraData: { refNo: "R-7" } });
     assert.equal(out.status, 200);
     const text = new PizZip(out.raw).file("word/document.xml").asText();
@@ -139,7 +139,7 @@ describe("document templates on Cloudinary", { skip }, () => {
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const id = created.body._id;
     const keys = await api.get(`/api/document-templates/${id}/placeholders`, { token: w.adminA });
-    assert.deepEqual(keys.body.placeholders, [], "designation has its own field, so it is not a custom one");
+    assert.deepEqual(keys.body.placeholders, ["name", "firstName", "lastName", "position", "designation", "organization"]);
     const memberId = new ObjectId(w.s2.user._id);
     await db.collection("users").updateOne({ _id: memberId }, { $set: { position: "Member Post" } });
     const before = await db.collection("users").findOne({ _id: memberId });
@@ -166,6 +166,68 @@ describe("document templates on Cloudinary", { skip }, () => {
     assert.equal(foreign.status, 404, "another organization's member stays out of reach");
     assert.deepEqual(await db.collection("users").findOne({ _id: memberId }), before, "the member is unchanged");
     assert.equal(await db.collection("users").countDocuments(), count, "no account was created");
+  });
+
+  const save = async (title, documentType, templateHTML) => {
+    const res = await api.post("/api/document-templates", { token: w.adminA, body: { title, documentType, templateHTML } });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body._id;
+  };
+  const fieldsOf = async (id) => (await api.get(`/api/document-templates/${id}/placeholders`, { token: w.adminA })).body.placeholders;
+  const manual = (templateId, values) => api.post("/api/documents/generate", { token: w.adminA, body: { templateId, autoFill: false, values } });
+
+  const DESIGN = "<style>.x{color:#123456}table{border:1px solid}</style>";
+  for (const [title, type, keys] of [
+    ["Certificate", "certificate", ["name", "course", "date"]],
+    ["Offer letter", "offer_letter", ["name", "position", "salary", "joining_date", "department"]],
+    ["Experience letter", "experience_letter", ["name", "designation", "start_date", "end_date", "company_name"]],
+    ["Any future type", "parking_permit", ["Vehicle No", "valid-until"]],
+  ]) test(`${title}: only its own fields, filled by hand with no member`, async () => {
+    const page = (cell) => `<!DOCTYPE html><html><head>${DESIGN}</head><body><table>${keys.map((k) => `<tr><td class="x">${cell(k)}</td></tr>`).join("")}</table><p>${cell(keys[0])}</p></body></html>`;
+    const id = await save(title, type, page((k) => `{{${k}}}`));
+    assert.deepEqual(await fieldsOf(id), keys);
+    const value = (k) => `Typed ${k} <1>`;
+    const res = await manual(id, Object.fromEntries(keys.map((k) => [k, value(k)])));
+    assert.equal(res.status, 200, res.raw.toString("utf8").slice(0, 300));
+    assert.equal(res.raw.toString("utf8"), page((k) => value(k).replace("<", "&lt;").replace(">", "&gt;")), "only the placeholders change");
+    const partial = await manual(id, { [keys[0]]: "x" });
+    assert.equal(partial.status, 400);
+    assert.equal(partial.body.message, `Missing required fields: ${keys.slice(1).join(", ")}`);
+  });
+
+  test("typed first and last names are used as typed", async () => {
+    const id = await save("Names", "letter", "<p>[{{name}}|{{firstName}}|{{lastName}}]</p>");
+    const res = await manual(id, { name: "Asha Rao", firstName: "A.", lastName: "R." });
+    assert.ok(res.raw.toString("utf8").includes("[Asha Rao|A.|R.]"));
+  });
+
+  test("an edited template gets its placeholders again and loses the old file", async () => {
+    const id = await save("Old", "letter", "<p>{{name}}</p>");
+    const before = await db.collection("documenttemplates").findOne({ _id: new ObjectId(id) });
+    const renamed = await api.put(`/api/document-templates/${id}`, { token: w.adminA, body: { title: "New", documentType: "offer_letter" } });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.equal(renamed.body.title, "New");
+    assert.equal(renamed.body.filePublicId, before.filePublicId, "no new file: the old one stays");
+
+    const bad = await api.put(`/api/document-templates/${id}`, { token: w.adminA, form: fileForm("<p>no</p>", "x.docx", DOCX_MIME) });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(await fieldsOf(id), ["name"], "a refused file changes nothing");
+
+    const replaced = await api.put(`/api/document-templates/${id}`, { token: w.adminA, form: fileForm(docx("{{salary}} {{ joining_date }}"), "offer.docx", DOCX_MIME, "Offer") });
+    assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+    assert.deepEqual(replaced.body.placeholders, ["salary", "joining_date"]);
+    assert.equal(replaced.body.templateType, "docx");
+    assert.equal(await cloudinaryStatus(before.filePublicId, { resource_type: "raw", type: "authenticated" }), 404);
+
+    assert.equal((await api.put(`/api/document-templates/${id}`, { token: w.adminB, body: { title: "X", documentType: "x" } })).status, 404);
+    assert.equal((await api.put(`/api/document-templates/${id}`, { token: w.teacher1.token, body: { title: "X", documentType: "x" } })).status, 403);
+  });
+
+  test("a saved list made before this version is corrected from the file", async () => {
+    const id = await save("Stale", "letter", "<p>{{name}} {{ Start Date }}</p>");
+    await db.collection("documenttemplates").updateOne({ _id: new ObjectId(id) }, { $set: { placeholders: ["name"] } });
+    assert.deepEqual(await fieldsOf(id), ["name", "Start Date"]);
+    assert.deepEqual((await db.collection("documenttemplates").findOne({ _id: new ObjectId(id) })).placeholders, ["name", "Start Date"]);
   });
 
   test("files that are not what they claim are refused", async () => {

@@ -3,33 +3,16 @@ const multer = require("multer");
 const { keepContext } = require("../utils/tenancy");
 const path = require("path");
 const crypto = require("crypto");
-const PizZip = require("pizzip");
 const DocumentTemplate = require("../models/DocumentTemplate");
 const { roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { bufferHasMagic, safeFilename, resolveUploadPath, removeFile, escapeHtml } = require("../utils/uploads");
 const { uploadBuffer, destroyAsset } = require("../utils/cloudinary");
-const { SYSTEM_KEYS, TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile } = require("../utils/documentTemplates");
+const { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile } = require("../utils/documentTemplates");
+const { findPlaceholders } = require("../utils/placeholders");
 
 const router = express.Router();
-
-function normalizeXmlPlaceholders(xml) {
-  let result = xml.replace(/\{\{(?:[^}]|<[^>]+>)*\}\}/g, (m) => m.replace(/<[^>]+>/g, ""));
-  result = result.replace(/\{(<[^>]+>)\{([^}]*)\}(<[^>]+>)\}/g, "{{$2}}");
-  result = result.replace(/\{\{([^}]*)(<[^>]+>)([^}]*)\}\}/g, "{{$1$3}}");
-  return result;
-}
-
-function extractPlaceholders(text, skip = new Set()) {
-  return [...new Set([...text.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))].filter((k) => !skip.has(k));
-}
-
-// Every {{key}} in a DOCX's body, headers and footers.
-function docxText(buffer) {
-  const zip = new PizZip(buffer);
-  return Object.keys(zip.files).filter((name) => WORD_PARTS.test(name)).map((name) => normalizeXmlPlaceholders(zip.files[name].asText())).join("");
-}
 
 // HTML must be text: no NUL bytes, valid UTF-8, and at least one tag.
 function isHtmlText(buffer) {
@@ -38,7 +21,6 @@ function isHtmlText(buffer) {
   return !text.includes("\uFFFD") && /<[a-z!][^>]*>/i.test(text);
 }
 
-const WORD_PARTS = /^word\/(document|header\d*|footer\d*)\.xml$/;
 const ALLOWED_EXT = [".html", ".docx", ".pdf"];
 
 // Only the roles that generate documents read templates (documents.js /generate).
@@ -79,28 +61,36 @@ async function loadTemplate(req) {
 
 router.get("/:id", asyncHandler(async (req, res) => res.json(await loadTemplate(req))));
 
+// Read from the file itself, so templates uploaded before a detection improvement are covered too;
+// the saved list is brought up to date, and used when the file can't be read.
 router.get("/:id/placeholders", asyncHandler(async (req, res) => {
   const template = await loadTemplate(req);
-  let placeholders = [];
-
-  if (template.placeholders) {
-    placeholders = template.placeholders.filter((k) => !SYSTEM_KEYS.has(k));
-  } else if (template.templateType === "html") {
-    placeholders = extractPlaceholders(template.templateHTML || "", SYSTEM_KEYS);
-  } else if (template.templateType === "docx") {
+  const saved = template.placeholders;
+  let placeholders = saved;
+  try {
     const file = await readTemplateFile(template);
-    if (file) placeholders = extractPlaceholders(docxText(file), SYSTEM_KEYS);
+    if (file) placeholders = findPlaceholders(file, template.templateType);
+  } catch (err) {
+    if (!saved) throw err;
+    console.error("[document-templates] Using the saved placeholders:", err.message);
+  }
+  placeholders = placeholders || [];
+  if (!saved || saved.join("\n") !== placeholders.join("\n")) {
+    await DocumentTemplate.updateOne({ _id: template._id }, { $set: { placeholders } }, { timestamps: false });
   }
   return res.json({ placeholders });
 }));
 
-router.post("/", ...roleMiddleware("org_admin"), receiveTemplate, asyncHandler(async (req, res) => {
-  const documentType = String(req.body.documentType || "").trim();
-  const title = String(req.body.title || "").trim();
-
+function readDetails(body) {
+  const documentType = String(body.documentType || "").trim();
+  const title = String(body.title || "").trim();
   if (!documentType || !title) throw httpError(400, "documentType and title are required");
   if (title.length > 200 || documentType.length > 100) throw httpError(400, "title or documentType is too long");
+  return { documentType, title };
+}
 
+// The template file sent with a request, checked and with its placeholders found; null when none was sent.
+function readUpload(req, title) {
   let buffer;
   let templateType = "html";
   let originalName = `${safeFilename(title, "template")}.html`;
@@ -111,42 +101,64 @@ router.post("/", ...roleMiddleware("org_admin"), receiveTemplate, asyncHandler(a
   } else if (typeof req.body.templateHTML === "string" && req.body.templateHTML) {
     buffer = Buffer.from(req.body.templateHTML, "utf8");
   } else {
-    throw httpError(400, "Template file or HTML content is required");
+    return null;
   }
   if (buffer.length > MAX_TEMPLATE_BYTES) throw httpError(413, tooLarge);
 
-  let placeholders = [];
-  if (templateType === "html") {
-    if (!isHtmlText(buffer)) throw httpError(400, "The uploaded file is not a valid HTML file");
-    placeholders = extractPlaceholders(buffer.toString("utf8"));
-  } else {
-    if (!bufferHasMagic(buffer, templateType)) throw httpError(400, `The uploaded file is not a valid ${templateType.toUpperCase()} file`);
-    if (templateType === "docx") {
-      try {
-        placeholders = extractPlaceholders(docxText(buffer));
-      } catch {
-        throw httpError(400, "The uploaded file is not a valid DOCX file");
-      }
-    }
+  const invalid = `The uploaded file is not a valid ${templateType.toUpperCase()} file`;
+  if (templateType === "html" ? !isHtmlText(buffer) : !bufferHasMagic(buffer, templateType)) throw httpError(400, invalid);
+  let placeholders;
+  try {
+    placeholders = findPlaceholders(buffer, templateType);
+  } catch {
+    throw httpError(400, invalid);
   }
+  return { buffer, templateType, originalName, placeholders };
+}
 
-  const { organizationId } = req.user;
+// Stores the file on Cloudinary, then saves its details with save(); a failed save removes the file again.
+async function storeTemplate(organizationId, file, save) {
+  const { buffer, templateType, originalName, placeholders } = file;
   const stored = await uploadBuffer(buffer, {
     folder: `orgs/${organizationId}/templates`, publicId: `${crypto.randomBytes(16).toString("hex")}.${templateType}`, ...TEMPLATE_STORAGE,
     timeout: TEMPLATE_UPLOAD_TIMEOUT_MS,
   });
   try {
-    const template = await DocumentTemplate.create({
-      organizationId, documentType, title, templateType,
-      filePublicId: stored.publicId, fileUrl: stored.url, originalName, fileSize: buffer.length, placeholders,
-      createdBy: req.user._id,
-    });
-    return res.status(201).json(template);
+    return await save({ templateType, filePublicId: stored.publicId, fileUrl: stored.url, originalName, fileSize: buffer.length, placeholders });
   } catch (err) {
     await destroyAsset(stored.publicId, TEMPLATE_STORAGE);
     console.error("[document-templates] Saving template details failed:", err.message);
     throw httpError(500, "The template was uploaded but its details could not be saved. Try again");
   }
+}
+
+async function removeTemplateFile(template) {
+  if (template.filePublicId) await destroyAsset(template.filePublicId, TEMPLATE_STORAGE);
+  if (template.templateFileUrl) removeFile(resolveUploadPath(template.templateFileUrl));
+}
+
+router.post("/", ...roleMiddleware("org_admin"), receiveTemplate, asyncHandler(async (req, res) => {
+  const details = readDetails(req.body);
+  const file = readUpload(req, details.title);
+  if (!file) throw httpError(400, "Template file or HTML content is required");
+  const { organizationId } = req.user;
+  const template = await storeTemplate(organizationId, file, (fields) =>
+    DocumentTemplate.create({ organizationId, ...details, ...fields, createdBy: req.user._id }));
+  return res.status(201).json(template);
+}));
+
+// Changes the title and type; a new file, when sent, replaces the old one and its placeholders.
+router.put("/:id", ...roleMiddleware("org_admin"), receiveTemplate, asyncHandler(async (req, res) => {
+  const template = await loadTemplate(req);
+  const details = readDetails(req.body);
+  const file = readUpload(req, details.title);
+  const old = { filePublicId: template.filePublicId, templateFileUrl: template.templateFileUrl };
+  template.set(details);
+  if (!file) return res.json(await template.save());
+  const saved = await storeTemplate(req.user.organizationId, file, (fields) =>
+    template.set({ ...fields, templateHTML: "", templateFileUrl: "" }).save());
+  await removeTemplateFile(old);
+  return res.json(saved);
 }));
 
 router.get("/:id/download", asyncHandler(async (req, res) => {
@@ -164,8 +176,7 @@ router.delete("/:id", ...roleMiddleware("org_admin"), asyncHandler(async (req, r
   if (!isObjectId(req.params.id)) return res.status(404).json({ message: "Template not found" });
   const template = await DocumentTemplate.findOneAndDelete({ _id: req.params.id, organizationId: req.user.organizationId });
   if (!template) return res.status(404).json({ message: "Template not found" });
-  if (template.filePublicId) await destroyAsset(template.filePublicId, TEMPLATE_STORAGE);
-  if (template.templateFileUrl) removeFile(resolveUploadPath(template.templateFileUrl));
+  await removeTemplateFile(template);
   return res.json({ message: "Template deleted" });
 }));
 
