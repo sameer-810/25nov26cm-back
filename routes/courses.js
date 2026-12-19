@@ -5,6 +5,7 @@ const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const multer = require("multer");
+const { keepContext } = require("../utils/tenancy");
 const { uploadBuffer, destroyAsset } = require("../utils/cloudinary");
 const { bufferHasMagic } = require("../utils/uploads");
 const { logActivity } = require("../utils/activityLogger");
@@ -31,7 +32,7 @@ const loadOwnCourse = async (req) => {
 };
 
 // The course's cover image. The old one is deleted only after the new one is saved.
-router.post("/:id/image", ...roleMiddleware("org_admin", "teacher"), imageUpload.single("image"), asyncHandler(async (req, res) => {
+router.post("/:id/image", ...roleMiddleware("org_admin", "teacher"), keepContext(imageUpload.single("image")), asyncHandler(async (req, res) => {
   const course = await loadOwnCourse(req);
   if (!req.file) throw httpError(400, "Choose an image");
   if (!bufferHasMagic(req.file.buffer, KINDS[req.file.mimetype])) throw httpError(400, "That file isn't a PNG, JPG or WebP image");

@@ -11,6 +11,7 @@ const isObjectId = (value) => typeof value === "string" && /^[a-f0-9]{24}$/i.tes
 function httpError(statusCode, message) {
   const err = new Error(message);
   err.statusCode = statusCode;
+  err.expose = true; // written for the user, so shown even for a 5xx in production
   return err;
 }
 

@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const { keepContext } = require("../../utils/tenancy");
 const path = require("path");
 const pdfParse = require("pdf-parse/lib/pdf-parse.js");
 const KnowledgeArticle = require("../../models/KnowledgeArticle");
@@ -69,7 +70,7 @@ router.post("/", asyncHandler(async (req, res) => {
 }));
 
 // Uploaded text becomes a draft, so a person reviews it before the assistant can use it.
-router.post("/upload", upload.single("file"), asyncHandler(async (req, res) => {
+router.post("/upload", keepContext(upload.single("file")), asyncHandler(async (req, res) => {
   if (!req.file) throw httpError(400, "Choose a file");
   const ext = path.extname(req.file.originalname).toLowerCase();
   let body;

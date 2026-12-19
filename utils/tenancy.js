@@ -130,6 +130,13 @@ async function contextFor(organizationId) {
 }
 
 const runInContext = (context, fn) => als.run(context, fn);
+// Multer (file uploads) finishes reading the request from the stream's own events, outside the
+// request's database context. This carries the context across, so the handler after it reads and
+// writes the organization's own database rather than the shared one.
+const keepContext = (middleware) => (req, res, next) => {
+  const store = als.getStore();
+  middleware(req, res, (...args) => (store ? als.run(store, () => next(...args)) : next(...args)));
+};
 const runShared = (fn) => als.run(SHARED, fn);
 async function runForOrganization(organizationId, fn) {
   return als.run(await contextFor(organizationId), fn);
@@ -237,6 +244,6 @@ mongoose.plugin((schema) => {
 });
 
 module.exports = {
-  SHARED_MODELS, tenantModel, currentConnection, inTenant, contextFor, runInContext, runShared, runForOrganization,
+  SHARED_MODELS, tenantModel, currentConnection, inTenant, contextFor, runInContext, keepContext, runShared, runForOrganization,
   eachDatabase, findAcrossDatabases, findManyAcrossDatabases, routeByRecord, invalidateRoutes, tenantModelNames, ROUTE_TTL_MS, ensureRoutes, isMoved, startTenancy, CONNECT_OPTIONS, als,
 };

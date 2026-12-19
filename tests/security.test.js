@@ -61,15 +61,15 @@ describe("privilege escalation", () => {
   });
 
   test("a custom role works as its built-in role and never grants an admin one", async () => {
-    // A role without a built-in role is a permission bundle: it can be added on top of a main role,
-    // but never be someone's main role.
+    // A role without a built-in role can still be someone's main role: it works as a plain Member.
     const bundle = await api.post("/api/roles", { token: w.adminA, body: { roleName: `No Base ${w.tag}` } });
     assert.equal(bundle.status, 201, JSON.stringify(bundle.body));
     const asMain = await api.post("/api/users", {
       token: w.adminA,
       body: { username: `nb${w.tag}`, email: `nb${w.tag}@example.test`, firstName: "N", lastName: "B", roleId: bundle.body._id, password: "Passw0rd#12" },
     });
-    assert.equal(asMain.status, 400, JSON.stringify(asMain.body));
+    assert.equal(asMain.status, 201, JSON.stringify(asMain.body));
+    assert.equal(asMain.body.user.role, "member");
     assert.equal((await api.post("/api/roles", { token: w.adminA, body: { roleName: `Boss ${w.tag}`, baseRole: "org_admin" } })).status, 400);
     const role = await api.post("/api/roles", { token: w.adminA, body: { roleName: `Front Desk ${w.tag}`, baseRole: "teacher", permissionIds: [] } });
     assert.equal(role.status, 201, JSON.stringify(role.body));

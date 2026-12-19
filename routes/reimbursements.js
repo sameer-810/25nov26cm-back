@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const multer = require("multer");
+const { keepContext } = require("../utils/tenancy");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -42,7 +43,7 @@ const FILE_TYPES = {
 };
 const typeOf = (name) => FILE_TYPES[path.extname(name).toLowerCase()];
 
-const upload = multer({
+const upload = keepContext(multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: MAX_FILES },
   fileFilter: (_req, file, cb) => {
@@ -50,7 +51,7 @@ const upload = multer({
     if (type && type.mime === file.mimetype) return cb(null, true);
     cb(httpError(400, "Attachments must be PDF, PNG or JPG files"));
   },
-}).fields([{ name: "attachments", maxCount: MAX_FILES }, { name: "invoice", maxCount: 1 }]);
+}).fields([{ name: "attachments", maxCount: MAX_FILES }, { name: "invoice", maxCount: 1 }]));
 
 const hasValidSignature = (file) => {
   const type = typeOf(file.originalname);

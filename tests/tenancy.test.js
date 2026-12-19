@@ -5,7 +5,7 @@ const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
-const { startServer, makeClient, buildWorld, login, TEST_DB_PREFIX } = require("./helpers");
+const { startServer, makeClient, buildWorld, login, hasCloudinary, TEST_DB_PREFIX } = require("./helpers");
 
 let server;
 let api;
@@ -165,5 +165,22 @@ describe("after organization B moves to its own database", () => {
     assert.equal((await api.put("/api/tenant-database", { token: w.adminB, body: { uri: own.uri } })).status, 409);
     assert.equal((await api.del("/api/tenant-database", { token: w.adminB })).status, 409);
     assert.ok(own.dbName.startsWith(TEST_DB_PREFIX));
+  });
+});
+
+// File uploads finish outside the request's database context; they must still write to the own database.
+describe("uploads in an organization with its own database", { skip: !hasCloudinary() && "Cloudinary credentials are not configured" }, () => {
+  test("a document template uploaded by its admin is saved in its own database", async () => {
+    const form = new FormData();
+    form.append("templateFile", new Blob(["<p>{{name}}</p>"], { type: "text/html" }), "cert.html");
+    form.append("title", "Own DB cert");
+    form.append("documentType", "certificate");
+    const res = await api.post("/api/document-templates", { token: w.adminB, form });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const id = new mongoose.Types.ObjectId(res.body._id);
+    assert.equal(await withDb(own.uri, (d) => d.collection("documenttemplates").countDocuments({ _id: id })), 1);
+    assert.equal(await withDb(server.uri, (d) => d.collection("documenttemplates").countDocuments({ _id: id })), 0);
+    const list = await api.get("/api/document-templates", { token: w.adminB });
+    assert.ok(list.body.some((t) => t._id === res.body._id));
   });
 });

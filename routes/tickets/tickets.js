@@ -1,6 +1,7 @@
 const express = require("express");
 const Notification = require("../../models/Notification");
 const multer = require("multer");
+const { keepContext } = require("../../utils/tenancy");
 const path = require("path");
 const crypto = require("crypto");
 const Ticket = require("../../models/Ticket");
@@ -177,7 +178,7 @@ router.get("/", asyncHandler(async (req, res) => {
   res.json({ tickets: tickets.map((t) => access.forViewer(t, access.canManage(t, req.user, ctx), hidden)), total, page, pages: Math.ceil(total / limit) });
 }));
 
-router.post("/", upload.array("files", 5), asyncHandler(async (req, res) => {
+router.post("/", keepContext(upload.array("files", 5)), asyncHandler(async (req, res) => {
   assertValidFiles(req.files);
   const organizationId = access.targetOrg(req);
   const ctx = await access.ticketContext(req.user);
@@ -252,7 +253,7 @@ router.put("/:id", asyncHandler(async (req, res) => {
   res.json(await service.updateTicket(ticket, req.user, req.body, manages));
 }));
 
-router.post("/:id/replies", upload.array("files", 5), asyncHandler(async (req, res) => {
+router.post("/:id/replies", keepContext(upload.array("files", 5)), asyncHandler(async (req, res) => {
   assertValidFiles(req.files);
   const { ticket, manages } = await loadTicket(req);
   const isNote = String(req.body.isNote) === "true";

@@ -9,7 +9,7 @@ const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { validatePassword } = require("../utils/passwordValidator");
 const { normalizeEmail, isValidEmail, isObjectId, httpError } = require("../utils/identity");
-const { runForOrganization, eachDatabase, findAcrossDatabases } = require("../utils/tenancy");
+const { runForOrganization, eachDatabase, findAcrossDatabases, keepContext } = require("../utils/tenancy");
 const { bufferHasMagic } = require("../utils/uploads");
 const { uploadBuffer, destroyAsset } = require("../utils/cloudinary");
 const { logActivity } = require("../utils/activityLogger");
@@ -242,10 +242,10 @@ const removeLogo = (orgIdOf) => asyncHandler(async (req, res) => {
 
 const myOrg = (req) => req.user.organizationId;
 const paramOrg = (req) => (isObjectId(req.params.id) ? req.params.id : null);
-router.post("/my/logo", ...roleMiddleware("org_admin", "superadmin"), logoUpload.single("logo"), saveLogo(myOrg));
+router.post("/my/logo", ...roleMiddleware("org_admin", "superadmin"), keepContext(logoUpload.single("logo")), saveLogo(myOrg));
 router.delete("/my/logo", ...roleMiddleware("org_admin", "superadmin"), removeLogo(myOrg));
 // The superadmin manages any organization's logo from the Organizations page.
-router.post("/:id/logo", ...roleMiddleware("superadmin"), logoUpload.single("logo"), saveLogo(paramOrg));
+router.post("/:id/logo", ...roleMiddleware("superadmin"), keepContext(logoUpload.single("logo")), saveLogo(paramOrg));
 router.delete("/:id/logo", ...roleMiddleware("superadmin"), removeLogo(paramOrg));
 
 router.get("/", ...roleMiddleware("superadmin"), asyncHandler(async (req, res) => {

@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const { keepContext } = require("../../utils/tenancy");
 const McqTest = require("../../models/McqTest");
 const McqQuestion = require("../../models/McqQuestion");
 const McqTestAssignment = require("../../models/McqTestAssignment");
@@ -26,7 +27,7 @@ const screenshotUpload = multer({
 
 // A rejected screenshot (too large, wrong type, unreadable) must never cost the
 // student the warning itself: the violation is recorded either way.
-function optionalScreenshot(req, res, next) {
+const optionalScreenshot = keepContext((req, res, next) => {
   screenshotUpload.single("screenshot")(req, res, (err) => {
     if (err) {
       req.file = undefined;
@@ -36,7 +37,7 @@ function optionalScreenshot(req, res, next) {
     }
     next();
   });
-}
+});
 
 // Content check: png, jpeg or webp only, whatever the client claimed.
 function looksLikeImage(buffer) {

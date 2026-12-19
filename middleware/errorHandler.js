@@ -45,7 +45,7 @@ const errorHandler = (err, req, res, next) => {
 
   if (status >= 500) {
     console.error(`[error] ${req.method} ${req.originalUrl}:`, err);
-    if (isProd) message = "Server error";
+    if (isProd && !err.expose) message = "Server error";
   }
 
   res.status(status).json({ message });

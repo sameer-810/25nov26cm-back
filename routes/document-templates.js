@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const { keepContext } = require("../utils/tenancy");
 const path = require("path");
 const crypto = require("crypto");
 const PizZip = require("pizzip");
@@ -54,12 +55,12 @@ const upload = multer({
   },
 });
 const tooLarge = `The template is larger than ${MAX_TEMPLATE_MB} MB`;
-function receiveTemplate(req, res, next) {
+const receiveTemplate = keepContext((req, res, next) => {
   upload.single("templateFile")(req, res, (err) => {
     if (err?.code === "LIMIT_FILE_SIZE" || err?.code === "LIMIT_FIELD_VALUE") return next(httpError(413, tooLarge));
     return next(err);
   });
-}
+});
 
 router.get("/", asyncHandler(async (req, res) => {
   if (req.user.role === "superadmin") return res.status(403).json({ message: "Not available for superadmin" });

@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const { keepContext } = require("../utils/tenancy");
 const path = require("path");
 const OrganizationAssets = require("../models/OrganizationAssets");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
@@ -91,8 +92,8 @@ router.get("/", asyncHandler(async (req, res) => {
   return res.json(assets);
 }));
 
-router.post("/signature", ...roleMiddleware("org_admin"), upload.single("signature"), setAsset("signature"));
-router.post("/stamp", ...roleMiddleware("org_admin"), upload.single("stamp"), setAsset("stamp"));
+router.post("/signature", ...roleMiddleware("org_admin"), keepContext(upload.single("signature")), setAsset("signature"));
+router.post("/stamp", ...roleMiddleware("org_admin"), keepContext(upload.single("stamp")), setAsset("stamp"));
 router.delete("/signature", ...roleMiddleware("org_admin"), clearAsset("signature"));
 router.delete("/stamp", ...roleMiddleware("org_admin"), clearAsset("stamp"));
 

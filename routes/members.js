@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const { keepContext } = require("../utils/tenancy");
 const ExcelJS = require("exceljs");
 const User = require("../models/User");
 const { authMiddleware } = require("../middleware/auth");
@@ -89,7 +90,7 @@ const photoUpload = multer({
 });
 
 // The profile photograph: the person themselves, or an org admin for anyone in the organization.
-router.post("/:id/photo", photoUpload.single("photo"), asyncHandler(async (req, res) => {
+router.post("/:id/photo", keepContext(photoUpload.single("photo")), asyncHandler(async (req, res) => {
   if (!isObjectId(req.params.id)) throw httpError(404, "Member not found");
   const self = String(req.params.id) === String(req.user._id);
   if (!self && req.user.role !== "org_admin") throw httpError(403, "Only an admin can change someone else's photo");

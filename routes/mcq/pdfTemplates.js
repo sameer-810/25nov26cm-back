@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const { keepContext } = require("../../utils/tenancy");
 const McqPdfTemplate = require("../../models/McqPdfTemplate");
 const { asyncHandler } = require("../../middleware/errorHandler");
 const { httpError, requireStaff, isObjectId } = require("../../utils/mcq/scope");
@@ -32,7 +33,7 @@ router.get("/:id", asyncHandler(async (req, res) => {
   res.json(template);
 }));
 
-router.post("/", upload.single("template"), asyncHandler(async (req, res) => {
+router.post("/", keepContext(upload.single("template")), asyncHandler(async (req, res) => {
   if (!req.file) throw httpError(400, "Template image is required");
   const name = String(req.body.name || req.file.originalname.replace(/\.[^.]+$/, "")).trim();
   if (!name) throw httpError(400, "Template name is required");
