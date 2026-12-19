@@ -7,13 +7,14 @@ const DocumentTemplate = require("../models/DocumentTemplate");
 const SalaryStructure = require("../models/SalaryStructure");
 const OrganizationAssets = require("../models/OrganizationAssets");
 const User = require("../models/User");
+const Organization = require("../models/Organization");
 const { authMiddleware, roleMiddleware } = require("../middleware/auth");
 const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { canManageRole } = require("../utils/roles");
 const { logActivity } = require("../utils/activityLogger");
 const { escapeHtml, escapeXml, safeFilename, resolveUploadPath } = require("../utils/uploads");
-const { readTemplateFile } = require("../utils/documentTemplates");
+const { SYSTEM_KEYS, readTemplateFile } = require("../utils/documentTemplates");
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -21,7 +22,6 @@ router.use(authMiddleware);
 // Values the caller may never override: computed totals and trusted images.
 const PROTECTED_KEYS = new Set(["totalEarnings", "totalDeductions", "netSalary", "signature", "stamp", "organization"]);
 const RAW_HTML_KEYS = new Set(["signature", "stamp"]);
-const SYSTEM_KEYS_GEN = new Set(["name", "firstName", "lastName", "email", "phone", "position", "role", "organization", "date", "totalEarnings", "totalDeductions", "netSalary", "signature", "stamp", "course", "duration"]);
 const WORD_PARTS = /^word\/(document|header\d*|footer\d*)\.xml$/;
 const MAX_VALUE_LENGTH = 2000;
 
@@ -43,7 +43,7 @@ function normalizeXmlPlaceholders(xml) {
 
 function extractNonSystemPlaceholders(text) {
   const matches = text.match(/\{\{(\w+)\}\}/g) || [];
-  return [...new Set(matches.map((m) => m.replace(/\{\{|\}\}/g, "")))].filter((k) => !SYSTEM_KEYS_GEN.has(k));
+  return [...new Set(matches.map((m) => m.replace(/\{\{|\}\}/g, "")))].filter((k) => !SYSTEM_KEYS.has(k));
 }
 
 // Accepts only a plain object of short string/number values with word-character keys.
@@ -61,21 +61,41 @@ function sanitizeValues(input, label) {
   return out;
 }
 
-function buildPlaceholderData(targetUser, extraData = {}) {
+// The details typed on the generate form. A typed name is the recipient, so the member's
+// own name and position are never mixed in with it.
+function typedRecipient(values) {
+  const out = {};
+  const post = values.designation ?? values.position;
+  const name = (values.name || "").trim();
+  if (name) {
+    const [firstName, ...rest] = name.split(/\s+/);
+    Object.assign(out, { name, firstName, lastName: rest.join(" ") });
+  }
+  if (name || post !== undefined) {
+    out.position = values.position ?? post ?? "";
+    out.designation = post ?? "";
+  }
+  return out;
+}
+
+// targetUser is null when the document is for someone typed in by hand.
+function buildPlaceholderData(targetUser, organizationName, extraData = {}) {
   const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric", timeZone: "UTC" });
   return {
-    name: `${targetUser.firstName} ${targetUser.lastName}`,
-    firstName: targetUser.firstName || "",
-    lastName: targetUser.lastName || "",
-    email: targetUser.email || "",
-    phone: targetUser.phone || "",
-    position: targetUser.position || "",
-    role: targetUser.role || "",
+    name: targetUser ? `${targetUser.firstName} ${targetUser.lastName}` : "",
+    firstName: targetUser?.firstName || "",
+    lastName: targetUser?.lastName || "",
+    email: targetUser?.email || "",
+    phone: targetUser?.phone || "",
+    position: targetUser?.position || "",
+    designation: targetUser?.position || "",
+    role: targetUser?.role || "",
     date: today,
     course: "",
     duration: "",
     ...extraData,
-    organization: targetUser.organizationId?.name || "",
+    ...typedRecipient(extraData),
+    organization: organizationName,
   };
 }
 
@@ -153,8 +173,8 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
   const { role, organizationId } = req.user;
   const { templateId, userId, autoFill, format, salaryStructureId } = req.body;
 
-  if (!templateId || !userId) return res.status(400).json({ message: "templateId and userId are required" });
-  if (!isObjectId(String(templateId)) || !isObjectId(String(userId))) {
+  if (!templateId) return res.status(400).json({ message: "templateId is required" });
+  if (!isObjectId(String(templateId)) || (userId && !isObjectId(String(userId)))) {
     return res.status(400).json({ message: "templateId and userId must be valid ids" });
   }
   if (format !== undefined && !["html", "docx"].includes(format)) {
@@ -165,21 +185,23 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
   if (!template) return res.status(404).json({ message: "Template not found" });
 
   const customData = sanitizeValues(autoFill === false ? (req.body.values || req.body.extraData) : req.body.extraData, "values");
+  const typedName = (customData.name || "").trim();
+  if (!userId && !typedName) return res.status(400).json({ message: "Enter a name or select a member" });
 
   if (autoFill === false) {
     const required = template.placeholders
-      ? template.placeholders.filter((k) => !SYSTEM_KEYS_GEN.has(k))
+      ? template.placeholders.filter((k) => !SYSTEM_KEYS.has(k))
       : extractNonSystemPlaceholders(template.templateHTML || "");
     const missing = required.filter((k) => !customData[k] || !String(customData[k]).trim());
     if (missing.length > 0) return res.status(400).json({ message: `Missing required fields: ${missing.join(", ")}` });
   }
 
-  const targetUser = await User.findOne({ _id: userId, organizationId }).populate("organizationId", "name");
-  if (!targetUser) return res.status(404).json({ message: "User not found" });
-  if (String(targetUser._id) !== String(req.user._id) && !canManageRole(role, targetUser.role)) {
+  const targetUser = userId ? await User.findOne({ _id: userId, organizationId }) : null;
+  if (userId && !targetUser) return res.status(404).json({ message: "User not found" });
+  if (targetUser && String(targetUser._id) !== String(req.user._id) && !canManageRole(role, targetUser.role)) {
     return res.status(403).json({ message: "You cannot generate documents for this user" });
   }
-  await logActivity(req.user._id, organizationId, "document_generated", `${template.title} for ${targetUser.username || targetUser.email}`.slice(0, 500), req.ip);
+  await logActivity(req.user._id, organizationId, "document_generated", `${template.title} for ${typedName || targetUser.username || targetUser.email}`.slice(0, 500), req.ip);
 
   let salaryPlaceholders = {};
   if (salaryStructureId) {
@@ -191,7 +213,8 @@ router.post("/generate", ...roleMiddleware("org_admin", "manager"), asyncHandler
     salaryPlaceholders = { ...inputs, ...calculateSalary(structure.components, inputs) };
   }
 
-  const placeholders = buildPlaceholderData(targetUser, { ...customData, ...salaryPlaceholders });
+  const organization = await Organization.findById(organizationId).select("name").lean();
+  const placeholders = buildPlaceholderData(targetUser, organization?.name || "", { ...customData, ...salaryPlaceholders });
 
   const assets = await OrganizationAssets.findOne({ organizationId });
   const [signatureData, stampData] = await Promise.all([imageToDataUrl(assets?.signatureUrl), imageToDataUrl(assets?.stampUrl)]);

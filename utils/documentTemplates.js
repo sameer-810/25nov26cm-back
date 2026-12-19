@@ -11,6 +11,9 @@ const MAX_TEMPLATE_BYTES = Math.round(MAX_TEMPLATE_MB * 1024 * 1024);
 // browser can't read, so a slow upload to Cloudinary must give up first and say so.
 const TEMPLATE_UPLOAD_TIMEOUT_MS = Number(process.env.TEMPLATE_UPLOAD_TIMEOUT_MS) > 0 ? Number(process.env.TEMPLATE_UPLOAD_TIMEOUT_MS) : 80 * 1000;
 
+// Placeholders the generate form or the server fills itself; any other is a custom field of the template.
+const SYSTEM_KEYS = new Set(["name", "firstName", "lastName", "email", "phone", "position", "designation", "role", "organization", "date", "totalEarnings", "totalDeductions", "netSalary", "signature", "stamp", "course", "duration"]);
+
 // The template's file as a Buffer, or null when it is gone.
 async function readTemplateFile(template) {
   if (template.filePublicId) return fetchPrivate(template.filePublicId, TEMPLATE_STORAGE);
@@ -19,4 +22,4 @@ async function readTemplateFile(template) {
   return filePath && fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
 }
 
-module.exports = { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile };
+module.exports = { SYSTEM_KEYS, TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile };

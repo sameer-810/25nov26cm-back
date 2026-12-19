@@ -10,7 +10,7 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { bufferHasMagic, safeFilename, resolveUploadPath, removeFile, escapeHtml } = require("../utils/uploads");
 const { uploadBuffer, destroyAsset } = require("../utils/cloudinary");
-const { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile } = require("../utils/documentTemplates");
+const { SYSTEM_KEYS, TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile } = require("../utils/documentTemplates");
 
 const router = express.Router();
 
@@ -38,7 +38,6 @@ function isHtmlText(buffer) {
   return !text.includes("\uFFFD") && /<[a-z!][^>]*>/i.test(text);
 }
 
-const SYSTEM_KEYS = new Set(["name", "firstName", "lastName", "email", "phone", "position", "role", "organization", "date", "totalEarnings", "totalDeductions", "netSalary", "signature", "stamp", "course", "duration"]);
 const WORD_PARTS = /^word\/(document|header\d*|footer\d*)\.xml$/;
 const ALLOWED_EXT = [".html", ".docx", ".pdf"];
 

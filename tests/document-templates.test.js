@@ -131,6 +131,43 @@ describe("document templates on Cloudinary", { skip }, () => {
     assert.ok(text.includes(`Hello ${w.s2.user.firstName}`) && text.includes("ref R-7"));
   });
 
+  test("the typed name and post name are printed, never the member's", async () => {
+    const created = await api.post("/api/document-templates", {
+      token: w.adminA,
+      body: { documentType: "certificate", title: "Typed", templateHTML: "<p>[{{name}}|{{firstName}}|{{lastName}}|{{position}}|{{designation}}|{{organization}}]</p>" },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const id = created.body._id;
+    const keys = await api.get(`/api/document-templates/${id}/placeholders`, { token: w.adminA });
+    assert.deepEqual(keys.body.placeholders, [], "designation has its own field, so it is not a custom one");
+    const memberId = new ObjectId(w.s2.user._id);
+    await db.collection("users").updateOne({ _id: memberId }, { $set: { position: "Member Post" } });
+    const before = await db.collection("users").findOne({ _id: memberId });
+    const count = await db.collection("users").countDocuments();
+    const line = async (body) => {
+      const res = await api.post("/api/documents/generate", { token: w.adminA, body: { templateId: id, ...body } });
+      assert.equal(res.status, 200, res.raw.toString("utf8").slice(0, 300));
+      return res.raw.toString("utf8").match(/\[(.*)\]/)[1];
+    };
+    const org = w.A.organization.name;
+    const member = `${before.firstName} ${before.lastName}`;
+    const userId = w.s2.user._id;
+
+    assert.equal(await line({ extraData: { name: "Asha Rao Patil", designation: "Data Analyst" } }), `Asha Rao Patil|Asha|Rao Patil|Data Analyst|Data Analyst|${org}`, "no member needed");
+    assert.equal(await line({ userId, extraData: { name: "Asha Rao", designation: "Team Lead" } }), `Asha Rao|Asha|Rao|Team Lead|Team Lead|${org}`, "typed values beat the member's");
+    assert.equal(await line({ userId, extraData: { name: "Asha Rao", designation: "" } }), `Asha Rao|Asha|Rao|||${org}`, "a blank post is not filled from the member");
+    assert.equal(await line({ userId, extraData: { name: "<b>A</b> $& Co", designation: "R&D \"Head\"" } }), `&lt;b&gt;A&lt;/b&gt; $&amp; Co|&lt;b&gt;A&lt;/b&gt;|$&amp; Co|R&amp;D &quot;Head&quot;|R&amp;D &quot;Head&quot;|${org}`, "escaped");
+    assert.equal(await line({ userId }), `${member}|${before.firstName}|${before.lastName}|Member Post|Member Post|${org}`, "member-only generation still works");
+
+    const none = await api.post("/api/documents/generate", { token: w.adminA, body: { templateId: id, extraData: { name: "  " } } });
+    assert.equal(none.status, 400);
+    assert.equal(none.body.message, "Enter a name or select a member");
+    const foreign = await api.post("/api/documents/generate", { token: w.adminA, body: { templateId: id, userId: w.studentB.user._id, extraData: { name: "X" } } });
+    assert.equal(foreign.status, 404, "another organization's member stays out of reach");
+    assert.deepEqual(await db.collection("users").findOne({ _id: memberId }), before, "the member is unchanged");
+    assert.equal(await db.collection("users").countDocuments(), count, "no account was created");
+  });
+
   test("files that are not what they claim are refused", async () => {
     const binary = await upload(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]), "fake.html");
     assert.equal(binary.status, 400);
