@@ -1,7 +1,7 @@
 // Optional profile details (personal, contact, employment) an admin fills in now or later.
 // Used by Edit Member (PUT /api/users/:id) and the employee import's update mode.
 const { httpError } = require("./identity");
-const { isValidDateString } = require("./dates");
+const { sheetDate } = require("./dates");
 
 const EMPLOYMENT_TYPES = ["full_time", "part_time", "contract", "intern", "consultant"];
 const EMPLOYMENT_WORDS = { "full time": "full_time", fulltime: "full_time", "part time": "part_time", parttime: "part_time", contractor: "contract", internship: "intern" };
@@ -18,14 +18,11 @@ const PROFILE_FIELDS = {
   employmentType: { label: "Employment type", choice: true },
 };
 
-// Excel sends dates as text, a JS date string, or a serial day number.
+// Dates arrive typed, or in any form a spreadsheet exports them (utils/dates.js sheetDate).
 function dateValue(value, label) {
-  if (typeof value === "number" && value > 59 && value < 80000) return new Date(Date.UTC(1899, 11, 30) + value * 86400000).toISOString().slice(0, 10);
-  const text = String(value).trim();
-  if (isValidDateString(text)) return text;
-  const parsed = /^\d{4}-\d{2}-\d{2}T/.test(text) ? text.slice(0, 10) : "";
-  if (isValidDateString(parsed)) return parsed;
-  throw httpError(400, `${label} must be a date like 2026-01-31`);
+  const date = sheetDate(value);
+  if (!date) throw httpError(400, `${label} must be a date like 2026-01-31`);
+  return date;
 }
 
 // The cleaned value of one field; "" clears it (Edit Member only: the import skips empty cells).

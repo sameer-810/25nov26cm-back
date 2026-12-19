@@ -31,6 +31,17 @@ const EDITABLE = [
 // Shown for reference; changed elsewhere (login, Assign, Admission), so the import never reads them.
 const READ_ONLY = ["Username (read only)", "Email (read only)", "Course (read only)", "Batches (read only)", "Teacher (read only)"];
 const REQUIRED = [RECORD_ID, "Student User ID", "First Name", "Last Name"];
+// Headers are matched by their letters alone, so "joining date", "Joining_Date" or a renamed
+// "Record ID" column still count; these other names mean the same column.
+const ALIASES = {
+  id: RECORD_ID, recordid: RECORD_ID, mongoid: RECORD_ID, mongodbid: RECORD_ID, documentid: RECORD_ID,
+  userid: "Student User ID", studentid: "Student User ID", studentcode: "Student User ID",
+  name: "First Name", fullname: "First Name", surname: "Last Name",
+  mobile: "Phone", phonenumber: "Phone", contact: "Phone", whatsapp: "Student WhatsApp",
+  dob: "Date of Birth", dateofjoining: "Joining Date", doj: "Joining Date", active: "Status",
+};
+const letters = (header) => String(header).toLowerCase().replace(/\((do not edit|read only)\)/g, "").replace(/[^\p{L}\p{N}]/gu, "");
+const KNOWN = new Map([RECORD_ID, ...EDITABLE.map(([, h]) => h), ...READ_ONLY].map((h) => [letters(h), h]));
 const LABEL = Object.fromEntries(EDITABLE);
 const PHONES = new Set(["phone", "studentWhatsapp", "parentWhatsapp", "alternatePhone", "emergencyContactPhone"]);
 const ADMIN_ONLY = new Set(["userId", "status"]);
@@ -108,16 +119,44 @@ function wantedChanges(row, columns) {
   return set;
 }
 
+// The file's columns under their exported names, and the headers that match none of them.
+function recognizeColumns(rows) {
+  const mapping = new Map(); // file header → exported header
+  const ignored = [];
+  for (const header of Object.keys(rows[0])) {
+    if (header === "row") continue;
+    const key = letters(header);
+    const known = KNOWN.get(key) || ALIASES[key];
+    if (known && ![...mapping.values()].includes(known)) mapping.set(header, known);
+    else if (!READ_ONLY.includes(header)) ignored.push(header);
+  }
+  const renamed = rows.map((row) => {
+    const out = { row: row.row };
+    for (const [header, known] of mapping) out[known] = row[header];
+    return out;
+  });
+  return { rows: renamed, columns: new Set(mapping.values()), ignored };
+}
+
+// What a row changes, shown before saving: the exported column, the saved value and the new one.
+function describe(student, update) {
+  return Object.keys(update).map((k) => ({
+    field: k === "isActive" ? "Status" : LABEL[k],
+    from: k === "isActive" ? (student.isActive !== false ? "Active" : "Inactive") : cell(student[k]),
+    to: k === "isActive" ? (update[k] ? "Active" : "Inactive") : String(update[k]),
+  }));
+}
+
 // rows: [{ row: spreadsheet line, [column]: value }]. dryRun reports without saving: the preview.
-async function importStudentSheet({ user, rows, dryRun, ip }) {
+async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
   if (!isAdmin(user) && !canEditStudents(user)) throw httpError(403, "Ask your admin for the Edit Students permission");
-  if (!Array.isArray(rows) || !rows.length) throw httpError(400, "The file has no student rows");
-  if (rows.length > MAX_ROWS) throw httpError(400, `Import up to ${MAX_ROWS} students at a time`);
-  const columns = new Set(Object.keys(rows[0]).filter((k) => k !== "row"));
+  if (!Array.isArray(fileRows) || !fileRows.length) throw httpError(400, "The file has no student rows");
+  if (fileRows.length > MAX_ROWS) throw httpError(400, `Import up to ${MAX_ROWS} students at a time`);
+  const { rows, columns, ignored } = recognizeColumns(fileRows);
   const missing = REQUIRED.filter((h) => !columns.has(h));
   if (missing.length) throw httpError(400, `This isn't an exported student file: missing column${missing.length > 1 ? "s" : ""} ${missing.join(", ")}`);
 
-  const report = { total: rows.length, valid: 0, updated: 0, unchanged: 0, changes: [], unmatched: [], duplicates: [], failed: [] };
+  const report = { total: rows.length, valid: 0, updated: 0, unchanged: 0, changes: [], unmatched: [], duplicates: [], failed: [], ignored };
   const ids = [...new Set(rows.map((r) => cell(r[RECORD_ID])).filter(isObjectId))];
   const found = await User.find({ ...(await visibleFilter(user)), _id: { $in: ids } }).select(SELECT).lean();
   const byId = new Map(found.map((s) => [String(s._id), s]));
@@ -152,8 +191,10 @@ async function importStudentSheet({ user, rows, dryRun, ip }) {
       }
       report.valid += 1;
       if (!fields.length) { report.unchanged += 1; continue; }
-      report.changes.push({ row: line, name: fullName(student), fields: fields.map((k) => (k === "isActive" ? "Status" : LABEL[k])) });
-      planned.push({ line, student, update: Object.fromEntries(fields.map((k) => [k, set[k]])) });
+      const update = Object.fromEntries(fields.map((k) => [k, set[k]]));
+      const values = describe(student, update);
+      report.changes.push({ row: line, name: fullName(student), fields: values.map((v) => v.field), values });
+      planned.push({ line, student, update });
     } catch (err) {
       if (!err.statusCode && !err.status) throw err;
       report.failed.push({ row: line, name, message: err.message });

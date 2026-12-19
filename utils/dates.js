@@ -19,6 +19,30 @@ function isValidDateString(value) {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
+// A date as a spreadsheet hands it over: "2026-01-31", a JS date string, Excel's day number (as a
+// number, or as text once a spreadsheet program has saved the file), or 31/01/2026. Returns
+// "YYYY-MM-DD" or null. `out.ambiguous` is set when 01/02/2026 could be read in either order.
+function sheetDate(value, out = {}) {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  if (isValidDateString(raw)) return raw;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw) && isValidDateString(raw.slice(0, 10))) return raw.slice(0, 10);
+  if (/^\d{5}(\.\d+)?$/.test(raw)) {
+    const serial = Math.floor(Number(raw));
+    return serial > 59 && serial < 80000 ? new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10) : null;
+  }
+  const m = raw.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
+  if (!m) return null;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+  const [day, month] = a > 12 || b <= 12 ? [a, b] : [b, a];
+  const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  if (!isValidDateString(date)) return null;
+  out.ambiguous = a <= 12 && b <= 12 && a !== b;
+  return date;
+}
+
 // Wall-clock parts of an instant in the given zone (falls back to UTC).
 function partsInZone(instant, tz) {
   const timeZone = isValidTimezone(tz) ? tz : "UTC";
@@ -85,6 +109,6 @@ function monthRange(dateStr) {
 }
 
 module.exports = {
-  isValidTimezone, isValidDateString, partsInZone, zonedToInstant, todayInZone, timeInZone, addDays, daysInclusive,
+  isValidTimezone, isValidDateString, sheetDate, partsInZone, zonedToInstant, todayInZone, timeInZone, addDays, daysInclusive,
   monthKey, yearKey, weekRange, monthRange, time12,
 };

@@ -6,7 +6,7 @@ const { createMember } = require("./members");
 const { validatePassword } = require("./passwordValidator");
 const { findManyAcrossDatabases } = require("./tenancy");
 const { normalizeEmail, isValidEmail, httpError } = require("./identity");
-const { isValidDateString } = require("./dates");
+const { isValidDateString, sheetDate } = require("./dates");
 const { getOrgToday } = require("./orgTime");
 const { reserveNumbers } = require("./academy/access");
 const fees = require("./academy/fees");
@@ -48,22 +48,14 @@ const statusOf = (word) => STATUS_WORDS[word.toLowerCase().replace(/\s+/g, " ")]
 function parseDate(value, label, warn) {
   const raw = cell(value);
   if (!raw) return "";
-  if (isValidDateString(raw)) return raw;
-  if (/^\d{4}-\d{2}-\d{2}T/.test(raw) && isValidDateString(raw.slice(0, 10))) return raw.slice(0, 10);
-  if (/^\d{5}(\.\d+)?$/.test(raw)) return new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(raw)) * 86400000).toISOString().slice(0, 10);
-  const m = raw.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
-  if (m) {
-    const [a, b] = [Number(m[1]), Number(m[2])];
-    const year = m[3].length === 2 ? `20${m[3]}` : m[3];
-    const [day, month] = a > 12 || b <= 12 ? [a, b] : [b, a];
-    const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    if (isValidDateString(date)) {
-      if (a <= 12 && b <= 12 && a !== b) warn(`${label} "${raw}" could be either order: read as day/month (${date})`);
-      return date;
-    }
+  const read = {};
+  const date = sheetDate(raw, read);
+  if (!date) {
+    warn(`${label} "${raw}" isn't a date, so it was left empty`);
+    return "";
   }
-  warn(`${label} "${raw}" isn't a date, so it was left empty`);
-  return "";
+  if (read.ambiguous) warn(`${label} "${raw}" could be either order: read as day/month (${date})`);
+  return date;
 }
 
 function splitName(name) {

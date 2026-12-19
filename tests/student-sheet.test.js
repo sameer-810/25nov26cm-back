@@ -102,6 +102,38 @@ test("name, phone, education and Student User ID changes update the same student
   assert.equal((await ok(send(again.rows, true))).unchanged, 2);
 });
 
+test("a file saved by a spreadsheet program still imports: date numbers, renamed and reordered columns", async () => {
+  const { rows } = await exported();
+  const one = rowOf(rows, w.s1);
+  // Excel turns "2025-11-19" into its day number 45980 and the page sends it as text; other apps write 19/11/2025.
+  one["Joining Date"] = "45980";
+  one["Date of Birth"] = "19/11/2005";
+  const two = rowOf(rows, w.s2);
+  two["Joining Date"] = "2025-11-19"; // the exported form stays accepted
+  // Headers typed differently, in another order, with a column of the admin's own notes.
+  const retyped = [one, two].map((row) => ({
+    row: row.row, Notes: "call back", "joining date": row["Joining Date"], DOB: row["Date of Birth"], "Last Name": row["Last Name"],
+    "First Name": row["First Name"], "student user id": row["Student User ID"], "Record ID": row[RID],
+  }));
+  const preview = await ok(send(retyped, true));
+  assert.deepEqual(preview.ignored, ["Notes"], "a column that matches nothing is named, not silently dropped");
+  assert.equal(preview.failed.length, 0, JSON.stringify(preview.failed));
+  const change = preview.changes.find((x) => x.row === one.row);
+  assert.deepEqual(change.values, [
+    { field: "Date of Birth", from: "", to: "2005-11-19" },
+    { field: "Joining Date", from: "", to: "2025-11-19" },
+  ], "old and new values are shown before saving");
+  assert.equal((await ok(send(retyped, false))).updated, 2);
+  const s1 = await profile(w.s1);
+  assert.equal(s1.joiningDate, "2025-11-19");
+  assert.equal(s1.dateOfBirth, "2005-11-19");
+  assert.equal((await profile(w.s2)).joiningDate, "2025-11-19");
+  // Exported again and sent back unchanged, nothing is to update.
+  assert.equal((await ok(send((await exported()).rows, true))).changes.length, 0);
+  const bad = await ok(send([{ ...one, "Joining Date": "soon" }], true));
+  assert.match(bad.failed[0].message, /Joining date must be a date like 2026-01-31/);
+});
+
 test("empty cells never clear saved details", async () => {
   const { rows } = await exported();
   const one = rowOf(rows, w.s1);
