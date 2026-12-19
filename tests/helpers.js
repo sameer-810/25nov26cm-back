@@ -52,6 +52,13 @@ const hasCloudinary = () =>
 
 // Removes every asset (and then the folders) a test run uploaded. Refuses
 // anything outside the per-run "test/trackback_test_*" folder.
+// Cloudinary's HTTP status for an asset: 200 when it exists. Errors are reduced to their status,
+// because the SDK's error object carries the API key and secret, which a failing assertion would print.
+async function cloudinaryStatus(publicId, options = {}) {
+  const { client } = require("../utils/cloudinary");
+  return client().api.resource(publicId, options).then(() => 200, (err) => err?.error?.http_code || 0);
+}
+
 async function purgeCloudinaryFolder(folder) {
   if (!hasCloudinary() || !folder.startsWith(`test/${TEST_DB_PREFIX}`)) return;
   const { client } = require("../utils/cloudinary");
@@ -273,4 +280,4 @@ async function addRequesters(api, w) {
   return w;
 }
 
-module.exports = { SUPERADMIN, hasCloudinary, startServer, makeClient, login, createOrg, createUser, buildWorld, addRequesters, TEST_DB_PREFIX };
+module.exports = { SUPERADMIN, hasCloudinary, cloudinaryStatus, startServer, makeClient, login, createOrg, createUser, buildWorld, addRequesters, TEST_DB_PREFIX };

@@ -3,7 +3,7 @@
 // (see helpers.js) that is deleted when the run ends.
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
-const { startServer, makeClient, login, createOrg, buildWorld, hasCloudinary, SUPERADMIN } = require("./helpers");
+const { startServer, makeClient, login, createOrg, buildWorld, hasCloudinary, cloudinaryStatus, SUPERADMIN } = require("./helpers");
 
 const skip = !hasCloudinary() && "Cloudinary credentials are not configured";
 
@@ -68,9 +68,8 @@ describe("organization logo", { skip }, () => {
     assert.notEqual(res.body.logoUrl, firstUrl);
     assert.equal((await fetchCdn(res.body.logoUrl)).status, 200);
 
-    const { client } = require("../utils/cloudinary");
     const oldId = firstUrl.split("/image/upload/")[1].replace(/^v\d+\//, "").replace(/\.[a-z]+$/, "");
-    await assert.rejects(client().api.resource(oldId), (err) => err.error?.http_code === 404, "old logo deleted from Cloudinary");
+    assert.equal(await cloudinaryStatus(oldId), 404, "old logo deleted from Cloudinary");
   });
 
   test("a non-image logo is rejected before anything is uploaded", async () => {
@@ -115,8 +114,7 @@ describe("organization logo", { skip }, () => {
     const student = (await api.get("/api/organizations/my", { token: w.s1.token })).body;
     assert.equal(student.logoUrl, "");
     assert.equal(student.logoType, "text");
-    const { client } = require("../utils/cloudinary");
-    await assert.rejects(client().api.resource(before.logoPublicId), (err) => err.error?.http_code === 404, "file deleted from Cloudinary");
+    assert.equal(await cloudinaryStatus(before.logoPublicId), 404, "file deleted from Cloudinary");
     const company = (await api.get("/api/organizations/my", { token: w.e1.token })).body;
     assert.match(company.logoUrl, CLOUDINARY_URL, "the other organization's logo is untouched");
   });
@@ -173,9 +171,8 @@ describe("signature and stamp", { skip }, () => {
     assert.equal(res.status, 200);
     assert.equal(res.body.signatureUrl, "");
     assert.equal(res.body.signaturePublicId, "");
-    const { client } = require("../utils/cloudinary");
     const id = signatureUrl.split("/image/upload/")[1].replace(/^v\d+\//, "").replace(/\.[a-z]+$/, "");
-    await assert.rejects(client().api.resource(id), (err) => err.error?.http_code === 404);
+    assert.equal(await cloudinaryStatus(id), 404);
   });
 });
 

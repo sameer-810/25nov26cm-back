@@ -10,6 +10,10 @@ before(async () => {
   server = await startServer();
   api = makeClient(server.baseUrl);
   w = await buildWorld(api);
+  // Sessions that have already started whatever the clock says, so "absent" can be marked.
+  for (const policy of (await api.get("/api/policy", { token: w.adminA })).body) {
+    await api.put(`/api/policy/${policy._id}`, { token: w.adminA, body: { startTime: "00:00" } });
+  }
 });
 
 after(async () => {

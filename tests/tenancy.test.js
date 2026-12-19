@@ -92,7 +92,7 @@ describe("after organization B moves to its own database", () => {
     assert.equal(list.status, 200, JSON.stringify(list.body));
     assert.ok(list.body.some((u) => u._id === w.studentB.user._id));
 
-    const res = await api.post("/api/users", { token: w.adminB, body: { username: `own${w.tag}`, email: `own${w.tag}@example.test`, firstName: "Own", lastName: "Db", role: "student", education: "Grade 9", password: "Passw0rd#12", mustChangePassword: false } });
+    const res = await api.post("/api/users", { token: w.adminB, body: { username: `own${w.tag}`, email: `own${w.tag}@example.test`, firstName: "Own", lastName: "Db", role: "member", password: "Passw0rd#12", mustChangePassword: false } });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     fresh = res.body.user;
     const id = new mongoose.Types.ObjectId(fresh._id);

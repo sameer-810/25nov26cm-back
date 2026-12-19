@@ -40,7 +40,7 @@ after(async () => {
 describe("ticket assignment alert", () => {
   let ticket;
   test("only the assigned person gets the alert, once, with the ticket's details", async () => {
-    ticket = await ok(api.post("/api/tickets", { token: w.s1.token, body: { subject: "Projector broken", description: "Room 2" } }), 201);
+    ticket = await ok(api.post("/api/tickets", { token: w.teacher1.token, body: { subject: "Projector broken", description: "Room 2" } }), 201);
     await ok(api.post(`/api/tickets/${ticket._id}/assign`, { token: w.adminA, body: { agentId: agent1.user._id } }));
     const alerts = await alertsFor(agent1.token, ticket._id);
     assert.equal(alerts.length, 1);
@@ -49,7 +49,7 @@ describe("ticket assignment alert", () => {
     assert.ok(alerts[0].meta.priority);
     assert.equal(alerts[0].acknowledgedAt, undefined);
     assert.equal((await alertsFor(agent2.token, ticket._id)).length, 0, "not assigned: no alert");
-    assert.equal((await alertsFor(w.s1.token, ticket._id)).length, 0, "the requester gets no alert");
+    assert.equal((await alertsFor(w.teacher1.token, ticket._id)).length, 0, "the requester gets no alert");
   });
 
   test("acknowledging stops it; only the owner can acknowledge", async () => {
@@ -69,7 +69,7 @@ describe("ticket assignment alert", () => {
   });
 
   test("other notifications stay normal", async () => {
-    const list = await inbox(w.s1.token);
+    const list = await inbox(w.teacher1.token);
     assert.ok(list.every((n) => n.category === "normal"));
   });
 });

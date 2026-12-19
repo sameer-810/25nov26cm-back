@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const crypto = require("crypto");
 const PizZip = require("pizzip");
 const { MongoClient, ObjectId } = require("mongodb");
-const { startServer, makeClient, login, createOrg, buildWorld, hasCloudinary, SUPERADMIN } = require("./helpers");
+const { startServer, makeClient, login, createOrg, buildWorld, hasCloudinary, cloudinaryStatus, SUPERADMIN } = require("./helpers");
 
 const skip = !hasCloudinary() && "Cloudinary credentials are not configured";
 const MB = 1024 * 1024;
@@ -165,8 +165,7 @@ describe("document templates on Cloudinary", { skip }, () => {
   test("deleting a template removes its file from Cloudinary", async () => {
     const res = await api.del(`/api/document-templates/${cert._id}`, { token: w.adminA });
     assert.equal(res.status, 200);
-    const { client } = require("../utils/cloudinary");
-    await assert.rejects(client().api.resource(cert.filePublicId, { resource_type: "raw", type: "authenticated" }), (err) => err.error?.http_code === 404);
+    assert.equal(await cloudinaryStatus(cert.filePublicId, { resource_type: "raw", type: "authenticated" }), 404, "file deleted from Cloudinary");
   });
 });
 

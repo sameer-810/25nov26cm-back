@@ -181,7 +181,8 @@ describe("ticket ownership: A raises, B -> C -> D", () => {
 
   test("other organizations can't reach it by id", async () => {
     assert.equal((await open(w.adminA)).status, 404);
-    assert.equal((await open(w.studentB.token)).status, 404);
+    assert.equal((await open(w.adminB)).status, 404);
+    assert.equal((await open(w.studentB.token)).status, 403, "students have no Tickets");
   });
 
   describe("attachments", { skip: !hasCloudinary() }, () => {
