@@ -156,6 +156,15 @@ test("Student User IDs swapped or renumbered across rows are accepted and saved;
   const before = await counts();
   const lost = { ...rowOf((await exported()).rows, w.s1), [RID]: "", Location: "Pune" };
   const unknown = { row: 40, [RID]: "", "Student User ID": "AK9999", "First Name": "New", "Last Name": "Person", Phone: "9876522222" };
+  // Renumbering: s2's row gives up AK1020X for a new id, and a new person without a Record ID has AK1020X.
+  // They are two different people: the newcomer is not s2, and needs Admission.
+  const renumbered = { ...rowOf((await exported()).rows, w.s2), "Student User ID": "AK1019" };
+  const newcomer = { row: 41, [RID]: "", "Student User ID": "AK1020X", "First Name": "Abdul", "Last Name": "Malik" };
+  const shifted = await ok(send([renumbered, newcomer], true));
+  assert.equal(shifted.duplicates.length, 0, JSON.stringify(shifted.duplicates));
+  assert.equal(shifted.changes.length, 1, "only the renumbering");
+  assert.equal(shifted.changes[0].row, renumbered.row);
+  assert.match(shifted.unmatched.find((u) => u.row === 41).reason, /Admission/);
   const mixed = await ok(send([lost, unknown], true));
   assert.equal(mixed.changes.length, 1);
   assert.match(mixed.changes[0].note, /matched by Student User ID/);

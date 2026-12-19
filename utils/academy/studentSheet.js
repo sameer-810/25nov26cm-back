@@ -162,10 +162,11 @@ async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
   const found = await User.find({ ...visible, _id: { $in: ids } }).select(SELECT).lean();
   const byId = new Map(found.map((s) => [String(s._id), s]));
   // A row whose Record ID was lost is still the same student when exactly one visible student has its Student User ID.
+  // A student who already has a row (by Record ID) is never that student: their ID in the database may be about to change.
   const lostIds = rows.filter((r) => !cell(r[RECORD_ID]) && cell(r["Student User ID"])).map((r) => cell(r["Student User ID"]));
   const byUserId = new Map();
   if (lostIds.length) {
-    for (const s of await User.find({ ...visible, userId: { $in: lostIds } }).select(SELECT).lean()) byUserId.set(s.userId, byUserId.has(s.userId) ? null : s);
+    for (const s of await User.find({ ...visible, userId: { $in: lostIds }, _id: { $nin: ids } }).select(SELECT).lean()) byUserId.set(s.userId, byUserId.has(s.userId) ? null : s);
   }
   // Students whose rows give them another Student User ID release their current one for the rest of the sheet.
   const releasing = rows.flatMap((r) => {
