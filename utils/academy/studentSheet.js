@@ -158,8 +158,21 @@ async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
 
   const report = { total: rows.length, valid: 0, updated: 0, unchanged: 0, changes: [], unmatched: [], duplicates: [], failed: [], ignored };
   const ids = [...new Set(rows.map((r) => cell(r[RECORD_ID])).filter(isObjectId))];
-  const found = await User.find({ ...(await visibleFilter(user)), _id: { $in: ids } }).select(SELECT).lean();
+  const visible = await visibleFilter(user);
+  const found = await User.find({ ...visible, _id: { $in: ids } }).select(SELECT).lean();
   const byId = new Map(found.map((s) => [String(s._id), s]));
+  // A row whose Record ID was lost is still the same student when exactly one visible student has its Student User ID.
+  const lostIds = rows.filter((r) => !cell(r[RECORD_ID]) && cell(r["Student User ID"])).map((r) => cell(r["Student User ID"]));
+  const byUserId = new Map();
+  if (lostIds.length) {
+    for (const s of await User.find({ ...visible, userId: { $in: lostIds } }).select(SELECT).lean()) byUserId.set(s.userId, byUserId.has(s.userId) ? null : s);
+  }
+  // Students whose rows give them another Student User ID release their current one for the rest of the sheet.
+  const releasing = rows.flatMap((r) => {
+    const s = byId.get(cell(r[RECORD_ID]));
+    const next = cell(r["Student User ID"]);
+    return s && next && next !== (s.userId || "") ? [s._id] : [];
+  });
   const seenIds = new Map();
   const userIdRows = new Map(); // final Student User ID → row that claims it
 
@@ -167,9 +180,21 @@ async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
   for (const [index, row] of rows.entries()) {
     const line = Number(row.row) || index + 2;
     const name = `${cell(row["First Name"])} ${cell(row["Last Name"])}`.trim();
-    const id = cell(row[RECORD_ID]);
+    let id = cell(row[RECORD_ID]);
+    let matchedBy = "";
     try {
-      if (!id) throw httpError(400, "Record ID is empty: use a file exported from this page");
+      if (!id) {
+        const match = byUserId.get(cell(row["Student User ID"]));
+        if (!match) {
+          report.unmatched.push({ row: line, name, reason: cell(row["Student User ID"]) && byUserId.has(cell(row["Student User ID"]))
+            ? `Record ID is empty and more than one student has Student User ID ${cell(row["Student User ID"])}: export again to get the Record ID`
+            : "Record ID is empty and no student has this Student User ID: a new student joins through Admission, not this file" });
+          continue;
+        }
+        id = String(match._id);
+        byId.set(id, match);
+        matchedBy = `matched by Student User ID ${match.userId}`;
+      }
       if (!isObjectId(id)) throw httpError(400, `Record ID "${id}" is not valid: it must not be edited`);
       if (seenIds.has(id)) { report.duplicates.push({ row: line, name, reason: `Same student as row ${seenIds.get(id)}` }); continue; }
       seenIds.set(id, line);
@@ -186,14 +211,14 @@ async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
         userIdRows.set(finalUserId, line);
       }
       if (fields.includes("userId")) {
-        const taken = await User.findOne({ organizationId: user.organizationId, userId: set.userId, _id: { $ne: student._id } }).select("firstName lastName").lean();
+        const taken = await User.findOne({ organizationId: user.organizationId, userId: set.userId, _id: { $nin: [student._id, ...releasing] } }).select("firstName lastName").lean();
         if (taken) throw httpError(409, `Student User ID ${set.userId} is already used by ${fullName(taken)}`);
       }
       report.valid += 1;
       if (!fields.length) { report.unchanged += 1; continue; }
       const update = Object.fromEntries(fields.map((k) => [k, set[k]]));
       const values = describe(student, update);
-      report.changes.push({ row: line, name: fullName(student), fields: values.map((v) => v.field), values });
+      report.changes.push({ row: line, name: fullName(student), fields: values.map((v) => v.field), values, ...(matchedBy ? { note: matchedBy } : {}) });
       planned.push({ line, student, update });
     } catch (err) {
       if (!err.statusCode && !err.status) throw err;
@@ -201,6 +226,11 @@ async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
     }
   }
   if (dryRun) return report;
+
+  // Student User IDs that move between students (a swap, a renumbered run) are first parked on a value
+  // nobody holds, so each final value is free by the time it is written, whatever the row order.
+  const moving = planned.filter(({ update }) => update.userId);
+  for (const { student } of moving) await User.updateOne({ _id: student._id, organizationId: user.organizationId, role: "student" }, { $set: { userId: `~${student._id}` } });
 
   for (const { line, student, update } of planned) {
     try {
@@ -213,6 +243,7 @@ async function importStudentSheet({ user, rows: fileRows, dryRun, ip }) {
         `${fullName(student)} (${student.userId || student.username}) updated from Excel: ${Object.keys(update).map((k) => (k === "isActive" ? "Status" : LABEL[k])).join(", ")}${idChange}`.slice(0, 1000), ip);
     } catch (err) {
       const message = err.code === 11000 ? `Student User ID ${update.userId} is already used` : err.message;
+      if (update.userId) await User.updateOne({ _id: student._id, userId: `~${student._id}` }, { $set: { userId: student.userId || "" } }).catch(() => {});
       report.changes = report.changes.filter((c) => c.row !== line);
       report.failed.push({ row: line, name: fullName(student), message });
     }

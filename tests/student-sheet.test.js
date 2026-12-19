@@ -134,6 +134,45 @@ test("a file saved by a spreadsheet program still imports: date numbers, renamed
   assert.match(bad.failed[0].message, /Joining date must be a date like 2026-01-31/);
 });
 
+test("Student User IDs swapped or renumbered across rows are accepted and saved; a lost Record ID is matched by Student User ID", async () => {
+  const { rows } = await exported();
+  const one = rowOf(rows, w.s1);
+  const two = rowOf(rows, w.s2);
+  assert.equal(one["Student User ID"], "AK1020X");
+  const old2 = two["Student User ID"];
+  assert.ok(old2, "s2 has an id to swap");
+  // Swap: each new id is still held by the other student until the file is saved.
+  one["Student User ID"] = old2;
+  two["Student User ID"] = "AK1020X";
+  const preview = await ok(send(rows, true));
+  assert.equal(preview.failed.length + preview.duplicates.length, 0, JSON.stringify([preview.failed, preview.duplicates]));
+  assert.equal(preview.changes.length, 2);
+  const done = await ok(send(rows, false));
+  assert.equal(done.updated, 2, JSON.stringify(done.failed));
+  assert.equal((await profile(w.s1)).userId, old2);
+  assert.equal((await profile(w.s2)).userId, "AK1020X");
+
+  // A row that lost its Record ID but keeps its Student User ID updates that student; an unknown one is reported, never created.
+  const before = await counts();
+  const lost = { ...rowOf((await exported()).rows, w.s1), [RID]: "", Location: "Pune" };
+  const unknown = { row: 40, [RID]: "", "Student User ID": "AK9999", "First Name": "New", "Last Name": "Person", Phone: "9876522222" };
+  const mixed = await ok(send([lost, unknown], true));
+  assert.equal(mixed.changes.length, 1);
+  assert.match(mixed.changes[0].note, /matched by Student User ID/);
+  assert.match(mixed.unmatched.find((u) => u.row === 40).reason, /Admission/);
+  assert.equal((await ok(send([lost, unknown], false))).updated, 1);
+  assert.equal((await profile(w.s1)).location, "Pune");
+  assert.deepEqual(await counts(), before, "nobody was created");
+  // The same file again changes nothing.
+  assert.equal((await ok(send([lost], true))).changes.length, 0);
+  // Swapped back, so the later tests find s1 as AK1020X.
+  const back = (await exported()).rows;
+  rowOf(back, w.s1)["Student User ID"] = "AK1020X";
+  rowOf(back, w.s2)["Student User ID"] = old2;
+  assert.equal((await ok(send(back, false))).updated, 2);
+  assert.equal((await profile(w.s1)).userId, "AK1020X");
+});
+
 test("empty cells never clear saved details", async () => {
   const { rows } = await exported();
   const one = rowOf(rows, w.s1);
