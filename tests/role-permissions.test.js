@@ -135,3 +135,22 @@ describe("roles that grant permissions", () => {
     assert.equal(byKey.mcq, undefined, "academy-only permissions aren't offered to a company");
   });
 });
+
+describe("a custom role made without a base role", () => {
+  test("can be someone's main role on its own: it works as a Member, with no extra role needed", async () => {
+    const intern = await createRole(w.adminC, `Intern ${w.tag}`, ["attendance"]);
+
+    const added = await api.post("/api/users", {
+      token: w.adminC,
+      body: { username: `intern${w.tag}`, email: `intern${w.tag}@example.test`, firstName: "In", lastName: "Tern", roleId: intern, password: "Intern#2026a", mustChangePassword: false },
+    });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.equal(added.body.user.role, "member");
+    assert.equal(String(added.body.user.roleId?._id || added.body.user.roleId), String(intern));
+
+    const edited = await editUser(w.adminC, w.e2, { roleId: intern, roleIds: [] });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal((edited.body.user || edited.body).role, "member");
+    assert.equal((await me(w.e2)).attendance, true, "the role's own permissions apply on top of Member");
+  });
+});

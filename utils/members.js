@@ -41,10 +41,11 @@ async function resolveRole({ actorRole, targetOrgId, role, roleId }) {
     }
     if (isReservedRoleName(name)) throw httpError(403, "This role name is reserved and cannot be assigned");
     // The person keeps a system role (the custom role's base), so every permission check still works.
-    if (!roleDoc.baseRole) throw httpError(400, `Edit the ${name} role and choose which built-in role it works as first`);
-    if (!canManageRole(actorRole, roleDoc.baseRole)) throw httpError(403, `Cannot assign role: ${name}`);
+    // A role made without one works as a plain Member account, with its own permissions on top.
+    const base = roleDoc.baseRole || "member";
+    if (!canManageRole(actorRole, base)) throw httpError(403, `Cannot assign role: ${name}`);
     await assertCoreRoles(targetOrgId, [], { custom: true });
-    return { role: roleDoc.baseRole, roleId: roleDoc._id };
+    return { role: base, roleId: roleDoc._id };
   }
 
   if (typeof role !== "string" || !isSystemRole(role) || !canManageRole(actorRole, role)) {
