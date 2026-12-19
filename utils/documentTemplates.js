@@ -7,6 +7,9 @@ const { resolveUploadPath } = require("./uploads");
 const TEMPLATE_STORAGE = { resourceType: "raw", type: "authenticated" };
 const MAX_TEMPLATE_MB = Number(process.env.TEMPLATE_MAX_MB) > 0 ? Number(process.env.TEMPLATE_MAX_MB) : 10;
 const MAX_TEMPLATE_BYTES = Math.round(MAX_TEMPLATE_MB * 1024 * 1024);
+// The hosting proxy (Cloudflare in front of Render) drops a request after 100 s with a reply the
+// browser can't read, so a slow upload to Cloudinary must give up first and say so.
+const TEMPLATE_UPLOAD_TIMEOUT_MS = Number(process.env.TEMPLATE_UPLOAD_TIMEOUT_MS) > 0 ? Number(process.env.TEMPLATE_UPLOAD_TIMEOUT_MS) : 80 * 1000;
 
 // The template's file as a Buffer, or null when it is gone.
 async function readTemplateFile(template) {
@@ -16,4 +19,4 @@ async function readTemplateFile(template) {
   return filePath && fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
 }
 
-module.exports = { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, readTemplateFile };
+module.exports = { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile };

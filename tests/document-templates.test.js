@@ -48,7 +48,8 @@ let mongo;
 
 before(async () => {
   if (skip) return;
-  server = await startServer();
+  // This machine uploads slowly; the 80 s default is for the hosting proxy, not for tests.
+  server = await startServer({ TEMPLATE_UPLOAD_TIMEOUT_MS: "600000" });
   api = makeClient(server.baseUrl);
   w = await buildWorld(api);
   mongo = await MongoClient.connect(server.uri);
@@ -173,6 +174,7 @@ describe("Cloudinary failures are reported as such", { skip }, () => {
   for (const [label, env, message] of [
     ["rejected credentials", { CLOUDINARY_API_SECRET: "wrong-secret-for-tests" }, "Upload to file storage (Cloudinary) failed. Try again"],
     ["Cloudinary unreachable", { CLOUDINARY_URL: "cloudinary://1:2@x?upload_prefix=http://127.0.0.1:9" }, "File storage (Cloudinary) could not be reached. Try again"],
+    ["Cloudinary too slow: the server answers before the hosting proxy gives up", { TEMPLATE_UPLOAD_TIMEOUT_MS: "1" }, "File storage (Cloudinary) did not finish the upload in time. Try again"],
   ]) {
     test(label, async () => {
       const broken = await startServer(env);

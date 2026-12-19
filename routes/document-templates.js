@@ -9,7 +9,7 @@ const { asyncHandler } = require("../middleware/errorHandler");
 const { isObjectId, httpError } = require("../utils/identity");
 const { bufferHasMagic, safeFilename, resolveUploadPath, removeFile, escapeHtml } = require("../utils/uploads");
 const { uploadBuffer, destroyAsset } = require("../utils/cloudinary");
-const { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, readTemplateFile } = require("../utils/documentTemplates");
+const { TEMPLATE_STORAGE, MAX_TEMPLATE_MB, MAX_TEMPLATE_BYTES, TEMPLATE_UPLOAD_TIMEOUT_MS, readTemplateFile } = require("../utils/documentTemplates");
 
 const router = express.Router();
 
@@ -133,7 +133,7 @@ router.post("/", ...roleMiddleware("org_admin"), receiveTemplate, asyncHandler(a
   const { organizationId } = req.user;
   const stored = await uploadBuffer(buffer, {
     folder: `orgs/${organizationId}/templates`, publicId: `${crypto.randomBytes(16).toString("hex")}.${templateType}`, ...TEMPLATE_STORAGE,
-    timeout: 5 * 60 * 1000, // a 10 MB file on a slow link
+    timeout: TEMPLATE_UPLOAD_TIMEOUT_MS,
   });
   try {
     const template = await DocumentTemplate.create({
