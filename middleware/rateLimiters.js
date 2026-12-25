@@ -35,4 +35,13 @@ const authLimiter = rateLimit({
   handler,
 });
 
-module.exports = { apiLimiter, authLimiter };
+// Anonymous ticket intake is intentionally much tighter than dashboard traffic.
+const publicTicketLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.PUBLIC_TICKET_RATE_LIMIT_MAX) > 0 ? Number(process.env.PUBLIC_TICKET_RATE_LIMIT_MAX) : 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler,
+});
+
+module.exports = { apiLimiter, authLimiter, publicTicketLimiter };

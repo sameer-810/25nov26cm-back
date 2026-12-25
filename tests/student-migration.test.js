@@ -37,23 +37,22 @@ const invoicesOf = async (q) => (await api.get(`/api/fees/invoices?${q}`, { toke
 let report;
 
 describe("importing incomplete student records", () => {
-  test("holds back rows without a username, password or name and duplicates, and imports every other row", async () => {
+  test("holds back rows without a username or name and duplicates, and imports every other row", async () => {
     const preview = await post({ rows, dryRun: true, fileName: "students.xlsx" });
     assert.equal(preview.status, 200, JSON.stringify(preview.body));
-    assert.equal(preview.body.valid, 4);
+    assert.equal(preview.body.valid, 5);
     assert.deepEqual(preview.body.duplicates.map((d) => d.row), [7]);
-    assert.deepEqual(preview.body.failed.map((f) => f.row), [5, 8, 9]);
+    assert.deepEqual(preview.body.failed.map((f) => f.row), [5, 8]);
     const failedOf = (row) => preview.body.failed.find((x) => x.row === row).message;
     assert.match(failedOf(5), /^No name:/);
-    assert.match(failedOf(8), /^No username, password, name:/);
-    assert.match(failedOf(9), /^No password:/);
+    assert.match(failedOf(8), /^No username, name:/);
 
     const res = await post({ rows, fileName: "students.xlsx" });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     report = res.body;
-    assert.equal(report.created, 4);
-    assert.equal(report.invoices, 4);
-    assert.equal(report.failed.length, 3, "held-back rows are never created");
+    assert.equal(report.created, 5);
+    assert.equal(report.invoices, 5);
+    assert.equal(report.failed.length, 2, "held-back rows are never created");
     assert.ok(report.incomplete >= 3, "empty contact or dates don't stop a row");
     assert.ok(!JSON.stringify(report).includes(PASSWORD), "passwords never come back");
     const warningsOf = (row) => report.warnings.find((x) => x.row === row)?.messages.join(" | ") || "";
@@ -61,6 +60,7 @@ describe("importing incomplete student records", () => {
     assert.match(warningsOf(4), /still due/, "Completed with money still due is flagged");
     assert.match(warningsOf(4), /Sheet balance/);
     assert.match(warningsOf(6), /Email "not-an-email"/);
+    assert.match(warningsOf(9), /No password/, "a row without a password is added and flagged");
     assert.equal(report.discrepancies, 1);
   });
 
@@ -69,7 +69,7 @@ describe("importing incomplete student records", () => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.user.mustChangePassword, true);
     assert.equal(res.body.user.username, u(1).toLowerCase());
-    assert.equal((await api.post("/api/auth/login", { body: { username: u(6), password: PASSWORD } })).status, 401, "a row without a password isn't imported");
+    assert.equal((await api.post("/api/auth/login", { body: { username: u(6), password: PASSWORD } })).status, 401, "a student added without a password can't sign in until Reset Password");
   });
 
   test("fee records keep the sheet's status, amounts and problems", async () => {

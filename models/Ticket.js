@@ -14,10 +14,13 @@ const ticketSchema = new mongoose.Schema(
     ticketKey: { type: String, required: true },
     subject: { type: String, required: true, trim: true, maxlength: 200 },
     description: { type: String, required: true, maxlength: 20000 },
-    requesterId: { type: ObjectId, ref: "User", required: true },
+    // Anonymous public submissions have no internal User account. Internal tickets
+    // still always set this and all portal authorization continues to use it.
+    requesterId: { type: ObjectId, ref: "User" },
     // Kept on the ticket because users can be hard-deleted.
     requesterName: { type: String, required: true },
     requesterEmail: { type: String, trim: true, lowercase: true, maxlength: 254 },
+    requesterPhone: { type: String, trim: true, maxlength: 40 },
     departmentId: { type: ObjectId, ref: "Department" },
     categoryId: { type: ObjectId, ref: "TicketCategory" },
     subcategory: { type: String, trim: true, maxlength: 100 },

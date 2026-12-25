@@ -189,6 +189,10 @@ router.put("/config", asyncHandler(async (req, res) => {
     if (key && !config.statuses.some((s) => s.key === key && s.isActive)) throw httpError(400, "Unknown ticket status");
     config.requesterReplyStatus = key;
   }
+  if (body.publicIntakeAgentId !== undefined) {
+    config.publicIntakeAgentId = body.publicIntakeAgentId ? (await assertWorkers(await assertOrgUsers(String(body.publicIntakeAgentId), organizationId, "Agent"), "ticket agents"))[0] : null;
+  }
+  if (body.publicIntakeGroupId !== undefined) config.publicIntakeGroupId = await inOrg(TicketGroup, body.publicIntakeGroupId, organizationId, "Group");
   await config.save();
   res.json(config);
 }));

@@ -37,6 +37,10 @@ const ticketConfigSchema = new mongoose.Schema(
     // Status a pending ticket moves to when its requester replies; empty leaves it unchanged.
     requesterReplyStatus: { type: String, default: "open" },
     closeRequiresChildrenClosed: { type: Boolean, default: true },
+    // Who receives tickets raised without an account (the public /raise-ticket form): a named agent,
+    // else a member of the group in turn. With neither, the admins are told and the ticket stays unassigned.
+    publicIntakeAgentId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    publicIntakeGroupId: { type: mongoose.Schema.Types.ObjectId, ref: "TicketGroup", default: null },
     // What must be finished before a ticket of each type can be resolved or closed.
     closureRules: { incident: closureType(), service_request: closureType(), major_incident: closureType() },
     // Which ticket events send email (in-app notifications are always sent).

@@ -199,15 +199,18 @@ async function importStudents({ user, rows, dryRun = false, strict = false, file
 
   for (const [index, row] of rows.entries()) {
     const line = Number(row.row) || index + 2;
-    const name = cell(row.name).replace(/\s+/g, " ");
+    // A sheet may split the name; a lone "." or "-" in the last-name cell means there is none.
+    const lastName = cell(row.lastName).replace(/^[.\-]+$/, "");
+    const name = [cell(row.name), lastName].filter(Boolean).join(" ").replace(/\s+/g, " ");
     const rawUsername = cell(row.username);
     const label = name || rawUsername;
     const messages = [];
     const warn = (message) => messages.push(message);
     try {
-      // Username, password and name are the sheet's required cells; every other cell may be empty.
-      const absent = [!rawUsername && "username", !cell(row.password) && "password", !name && "name"].filter(Boolean);
-      if (absent.length) throw httpError(400, `No ${absent.join(", ")}: username, password and name are required`);
+      // Username and name are the sheet's required cells; every other cell may be empty. Without a
+      // password the student is added with an unknown one and gets a sign-in through Reset Password.
+      const absent = [!rawUsername && "username", !name && "name"].filter(Boolean);
+      if (absent.length) throw httpError(400, `No ${absent.join(", ")}: username and name are required`);
       if (/\s/.test(rawUsername) || rawUsername.length > 64) throw httpError(400, `Username "${rawUsername}" can't have spaces or be longer than 64 characters`);
       const username = rawUsername.toLowerCase();
       if (seenUsernames.has(username)) { report.duplicates.push({ row: line, name: label, reason: `Same username as row ${seenUsernames.get(username)}` }); continue; }

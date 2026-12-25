@@ -130,6 +130,7 @@ app.use("/api", apiLimiter);
 app.use(require("./utils/auditTrail").auditTrail);
 
 app.use("/api/auth", authRoutes);
+app.use("/api/public", require("./routes/public-tickets"));
 app.use("/api/users", userRoutes);
 app.use("/api/organizations", organizationRoutes);
 app.use("/api/attendance", attendanceRoutes);

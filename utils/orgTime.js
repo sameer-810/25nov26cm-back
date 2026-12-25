@@ -15,8 +15,17 @@ async function getOrgTimezone(organizationId) {
   return policy && isValidTimezone(policy.timezone) ? policy.timezone : "UTC";
 }
 
+// Sessions keep their own copy of the zone. The organization's setting is the authority, so a session
+// that still carries an older zone (set before the organization chose one) is brought into line; this
+// is what makes the check-in clock strings, dates and late marking agree with the portal's clock.
+async function alignPolicyZones(organizationId) {
+  const org = await Organization.findById(organizationId).select("timezone").lean();
+  if (!org || !isValidTimezone(org.timezone)) return;
+  await AttendancePolicy.updateMany({ organizationId, timezone: { $ne: org.timezone } }, { $set: { timezone: org.timezone } });
+}
+
 async function getOrgToday(organizationId, now = new Date()) {
   return todayInZone(await getOrgTimezone(organizationId), now);
 }
 
-module.exports = { getOrgTimezone, getOrgToday };
+module.exports = { alignPolicyZones, getOrgTimezone, getOrgToday };

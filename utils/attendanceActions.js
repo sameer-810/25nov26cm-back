@@ -10,6 +10,7 @@ const { createNotification, notifyMultiple } = require("./notifier");
 const { partsInZone, time12 } = require("./dates");
 const { isObjectId, httpError } = require("./identity");
 const { effectiveTimes } = require("./memberShift");
+const { alignPolicyZones } = require("./orgTime");
 
 // Calendar date and wall-clock time in the policy's time zone. Every attendance
 // date in the system is derived this way, never from UTC or server time.
@@ -50,6 +51,7 @@ function initialStatus(role, org, policy, currentTime, user) {
 
 // The organization's active policies and settings, refused while attendance is disabled.
 async function loadMarkContext(orgId) {
+  await alignPolicyZones(orgId);
   const policies = await AttendancePolicy.find({ organizationId: orgId, isActive: true });
   assertAttendanceEnabled(policies);
   const org = await Organization.findById(orgId).lean();

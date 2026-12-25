@@ -10,6 +10,7 @@ const { permissionsOf } = require("../utils/permissions");
 const { startSession, endSession } = require("../utils/sessions");
 const Organization = require("../models/Organization");
 const { isObjectId } = require("../utils/identity");
+const { getOrgTimezone } = require("../utils/orgTime");
 const { applyActiveRole, heldRoles, mainRoleOf } = require("../utils/roleAccess");
 const { logActivity } = require("../utils/activityLogger");
 const { contextFor, runInContext, runShared, eachDatabase, findAcrossDatabases, als } = require("../utils/tenancy");
@@ -95,7 +96,7 @@ router.post("/login", authLimiter, asyncHandler(async (req, res) => {
     delete userObj.tokenVersion;
 
     const sid = await startSession(user, req);
-    return res.json({ token: generateToken(user, sid), user: { ...userObj, ...roleFields(user), permissions: permissionsOf(user) } });
+    return res.json({ token: generateToken(user, sid), user: { ...(await withZone(userObj)), ...roleFields(user), permissions: permissionsOf(user) } });
   });
 }));
 
@@ -107,6 +108,12 @@ router.post("/logout", authMiddleware, asyncHandler(async (req, res) => {
 }));
 
 // Every role the person holds, the main one and the one they are acting in now.
+// The clock the whole portal shows: the organization's resolved time zone, never the browser's.
+async function withZone(userObj) {
+  const org = userObj.organizationId;
+  if (org && typeof org === "object" && org._id) return { ...userObj, organizationId: { ...org, timezone: await getOrgTimezone(org._id) } };
+  return userObj;
+}
 const roleFields = (user) => ({ roles: heldRoles(user), mainRole: mainRoleOf(user), activeRole: user.role });
 
 router.get("/me", authMiddleware, asyncHandler(async (req, res) => {
@@ -115,7 +122,7 @@ router.get("/me", authMiddleware, asyncHandler(async (req, res) => {
     .populate("organizationId");
   await applyActiveRole(user, req.user.role);
   // What this person may open, decided on the server; the menu shows exactly these.
-  return res.json({ ...user.toObject(), ...roleFields(user), permissions: permissionsOf(user) });
+  return res.json({ ...(await withZone(user.toObject())), ...roleFields(user), permissions: permissionsOf(user) });
 }));
 
 // Act in another role the person holds. Same account and session; only the token's role changes.
@@ -128,7 +135,7 @@ router.post("/active-role", authMiddleware, asyncHandler(async (req, res) => {
   const userObj = user.toObject();
   delete userObj.tokenVersion;
   const token = generateToken(user, req.sessionId, role === mainRoleOf(user) ? undefined : role);
-  return res.json({ token, user: { ...userObj, ...roleFields(user), permissions: permissionsOf(user) } });
+  return res.json({ token, user: { ...(await withZone(userObj)), ...roleFields(user), permissions: permissionsOf(user) } });
 }));
 
 router.post("/impersonate/:userId", authMiddleware, asyncHandler(async (req, res) => {

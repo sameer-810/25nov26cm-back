@@ -87,7 +87,21 @@ const assignmentAlert = (ticket, actor, assignedBy) => ({
   meta: { ticketKey: ticket.ticketKey, subject: String(ticket.subject || "").slice(0, 200), priority: ticket.priority, assignedBy: assignedBy || "", assignedAt: new Date().toISOString() },
 });
 
-async function createTicket(actor, organizationId, input, { privileged = false, source = "portal", attachments = [] } = {}) {
+// Where a ticket raised without an account goes: the configured agent if they can still take it, else the
+// next member of the configured group, else nobody (the admins are told). The outcome is logged on the ticket.
+async function intakeRoute(organizationId, config) {
+  if (config.publicIntakeAgentId) {
+    const agent = await User.findOne({ _id: config.publicIntakeAgentId, organizationId, isActive: true }).select("role").lean();
+    if (agent && ASSIGNEE_ROLES.includes(agent.role)) return { route: { agentId: agent._id }, outcome: "default_agent" };
+  }
+  if (config.publicIntakeGroupId) {
+    const agentId = await nextAgent(organizationId, config.publicIntakeGroupId);
+    return { route: { groupId: config.publicIntakeGroupId, agentId: agentId || undefined }, outcome: agentId ? "default_group_member" : "default_group" };
+  }
+  return { route: {}, outcome: "unassigned_admins_notified" };
+}
+
+async function createTicket(actor, organizationId, input, { privileged = false, source = "portal", attachments = [], intake = false } = {}) {
   const config = await getConfig(organizationId);
   const subject = requiredText(input.subject, "Subject", 200);
   const description = requiredText(input.description, "Description", 20000);
@@ -120,6 +134,7 @@ async function createTicket(actor, organizationId, input, { privileged = false, 
     requesterId: requester._id,
     requesterName: `${requester.firstName || ""} ${requester.lastName || ""}`.trim() || requester.username,
     requesterEmail: requester.email || undefined,
+    requesterPhone: input.requesterPhone ? String(input.requesterPhone).trim().slice(0, 40) : undefined,
     departmentId,
     categoryId: category?._id,
     subcategory: input.subcategory ? String(input.subcategory).slice(0, 100) : undefined,
@@ -139,6 +154,13 @@ async function createTicket(actor, organizationId, input, { privileged = false, 
     ticket.agentId = chosenAgent;
     if (ticket.groupId && !(await isGroupMember(ticket.groupId, chosenAgent))) ticket.groupId = undefined;
   }
+  let intakeOutcome;
+  if (intake && !ticket.agentId) {
+    const { route, outcome } = await intakeRoute(organizationId, config);
+    intakeOutcome = outcome;
+    if (route.groupId && !ticket.groupId) ticket.groupId = route.groupId;
+    if (route.agentId) ticket.agentId = route.agentId;
+  }
   ticket.createdAt = new Date();
   await applySla(ticket);
   ticket.number = await nextNumber(organizationId);
@@ -151,7 +173,7 @@ async function createTicket(actor, organizationId, input, { privileged = false, 
   try {
     await session.withTransaction(async () => {
       await ticket.save({ session });
-      created = await recordEvent(ticket, "created", actor, { attachments, meta: { source } }, session);
+      created = await recordEvent(ticket, "created", actor, { attachments, meta: { source, ...(intakeOutcome ? { assignment: intakeOutcome } : {}) } }, session);
     });
   } finally {
     await session.endSession();

@@ -1,4 +1,5 @@
 const express = require("express");
+const { alignPolicyZones } = require("../utils/orgTime");
 const Attendance = require("../models/Attendance");
 const AttendanceHistory = require("../models/AttendanceHistory");
 const AttendancePolicy = require("../models/AttendancePolicy");
@@ -135,6 +136,7 @@ function validateManualStatus(status) {
 // Shared by mark-for-user and mark-bulk: today's date/time and the target policy.
 async function manualMarkContext(req, requestedPolicyId, status) {
   const { organizationId: orgId } = req.user;
+  await alignPolicyZones(orgId);
   const policies = await AttendancePolicy.find({ organizationId: orgId, isActive: true });
   assertAttendanceEnabled(policies);
 
@@ -331,6 +333,7 @@ router.get("/daily-list", asyncHandler(async (req, res) => {
     return res.status(403).json({ message: "Access denied to this role filter" });
   }
 
+  await alignPolicyZones(organizationId);
   const policies = await AttendancePolicy.find({ organizationId, isActive: true });
   const firstPolicy = policies[0];
   const { dateStr: today, timeStr: currentTime } = nowInPolicyZone(firstPolicy);

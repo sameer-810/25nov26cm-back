@@ -10,11 +10,16 @@ const { getOrgTimezone } = require("../utils/orgTime");
 const { PREFIX: MEMBER_CODE_PREFIX, nextMemberNumber, setNextMemberNumber } = require("../utils/memberCodes");
 
 async function memberCodeSettings(organizationId) {
-  const org = await Organization.findById(organizationId).select("memberCodePrefix memberCodeDigits").lean();
+  const org = await Organization.findById(organizationId).select("memberCodePrefix memberCodeDigits memberCodeLetters studentCodePrefix studentCodeDigits studentCodeLetters").lean();
   return {
     memberCodePrefix: org?.memberCodePrefix ?? "ID-",
     memberCodeDigits: org?.memberCodeDigits || 4,
+    memberCodeLetters: org?.memberCodeLetters ?? 0,
     memberCodeNext: await nextMemberNumber(organizationId),
+    studentCodePrefix: org?.studentCodePrefix || org?.memberCodePrefix || "ID-",
+    studentCodeDigits: org?.studentCodeDigits || org?.memberCodeDigits || 4,
+    studentCodeLetters: org?.studentCodeLetters ?? org?.memberCodeLetters ?? 0,
+    studentCodeNext: await nextMemberNumber(organizationId, "student"),
   };
 }
 
@@ -139,13 +144,35 @@ router.put("/org-settings", ...roleMiddleware("org_admin"), asyncHandler(async (
     if (!Number.isInteger(digits) || digits < 1 || digits > 8) return res.status(400).json({ message: "User ID digits must be 1 to 8" });
     codes.memberCodeDigits = digits;
   }
+  for (const [field, label] of [["memberCodeLetters", "Member alphabetic characters"], ["studentCodeLetters", "Student alphabetic characters"]]) {
+    if (req.body[field] !== undefined) {
+      const letters = Number(req.body[field]);
+      if (!Number.isInteger(letters) || letters < 0 || letters > 6) return res.status(400).json({ message: `${label} must be 0 to 6` });
+      codes[field] = letters;
+    }
+  }
+  if (req.body.studentCodePrefix !== undefined) {
+    const prefix = String(req.body.studentCodePrefix).trim().toUpperCase();
+    if (!MEMBER_CODE_PREFIX.test(prefix)) return res.status(400).json({ message: "Student ID prefix: 1-12 letters, digits, - / or _" });
+    codes.studentCodePrefix = prefix;
+  }
+  if (req.body.studentCodeDigits !== undefined) {
+    const digits = Number(req.body.studentCodeDigits);
+    if (!Number.isInteger(digits) || digits < 1 || digits > 8) return res.status(400).json({ message: "Student ID digits must be 1 to 8" });
+    codes.studentCodeDigits = digits;
+  }
   const startFrom = req.body.memberCodeNext;
   if (Object.keys(codes).length || startFrom !== undefined) {
     if (Object.keys(codes).length) await Organization.updateOne({ _id: orgId }, { $set: codes });
     if (startFrom !== undefined) {
-      const { memberCodePrefix } = await memberCodeSettings(orgId);
-      await setNextMemberNumber(orgId, memberCodePrefix, Number(startFrom));
+      const settings = await memberCodeSettings(orgId);
+      await setNextMemberNumber(orgId, settings.memberCodePrefix, Number(startFrom), { letters: settings.memberCodeLetters });
     }
+    if (Object.keys(update).length === 0 && req.body.studentCodeNext === undefined) return res.json({ message: "Organization settings updated", ...(await memberCodeSettings(orgId)) });
+  }
+  if (req.body.studentCodeNext !== undefined) {
+    const settings = await memberCodeSettings(orgId);
+    await setNextMemberNumber(orgId, settings.studentCodePrefix, Number(req.body.studentCodeNext), { kind: "student", letters: settings.studentCodeLetters });
     if (Object.keys(update).length === 0) return res.json({ message: "Organization settings updated", ...(await memberCodeSettings(orgId)) });
   }
   if (Object.keys(update).length === 0) return res.status(400).json({ message: "Nothing to update" });

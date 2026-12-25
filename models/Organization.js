@@ -67,6 +67,13 @@ const organizationSchema = new mongoose.Schema(
     // New members get <prefix><number padded to memberCodeDigits>, e.g. STU-0001.
     memberCodePrefix: { type: String, trim: true, uppercase: true, maxlength: 12, default: "ID-" },
     memberCodeDigits: { type: Number, min: 1, max: 8, default: 4 },
+    // Member and student IDs intentionally have separate formats and counters.  The
+    // student fields are optional so existing organizations continue using their
+    // historic member format until an admin saves a student format.
+    memberCodeLetters: { type: Number, min: 0, max: 6, default: 0 },
+    studentCodePrefix: { type: String, trim: true, uppercase: true, maxlength: 12 },
+    studentCodeLetters: { type: Number, min: 0, max: 6 },
+    studentCodeDigits: { type: Number, min: 1, max: 8 },
     standardWorkingHours: { type: Number, default: 8 },
     overtimeThreshold: { type: Number, default: 8 },
     passwordMinLength: { type: Number, default: 6 },

@@ -186,7 +186,7 @@ async function createMember(actorRole, targetOrgId, input, { session, assignedTe
   const tempPassword = password ? undefined : generateTempPassword();
 
   // Numbered last, after every check, so a refused request uses up no number.
-  const memberCode = ownUserId || await nextMemberCode(targetOrgId, { session });
+  const memberCode = ownUserId || await nextMemberCode(targetOrgId, { session, kind: resolved.role === "student" ? "student" : "member" });
   const user = new User({
     username,
     email,

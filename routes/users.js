@@ -22,6 +22,7 @@ const { escapeRegex } = require("../utils/mcq/scope");
 const { canEditStudents, assertVisibleStudents, studentScope } = require("../utils/academy/studentAccess");
 const { importMembers } = require("../utils/memberImport");
 const { importStudents } = require("../utils/studentImport");
+const { studentImpact, purgeStudent } = require("../utils/studentPurge");
 
 const router = express.Router();
 
@@ -507,8 +508,20 @@ router.delete("/:id", ...roleMiddleware("superadmin", "org_admin"), asyncHandler
   if (String(target._id) === String(req.user._id)) {
     return res.status(400).json({ message: "You cannot delete your own account" });
   }
+  if (target.role === "student") {
+    const removed = await purgeStudent(target);
+    await logActivity(req.user._id, req.user.organizationId, "student_deleted", `${target.firstName} ${target.lastName} (${target.userId || target.username}) deleted with ${removed.map((r) => `${r.count} ${r.label.toLowerCase()}`).join(", ") || "no other records"}`.slice(0, 1000), req.ip);
+    return res.json({ message: "Student and their records deleted", removed });
+  }
   await User.deleteOne({ _id: target._id });
   return res.json({ message: "User deleted" });
+}));
+
+// What deleting a student would remove. Read-only: nothing is deleted until the DELETE itself.
+router.get("/:id/delete-impact", ...roleMiddleware("superadmin", "org_admin"), asyncHandler(async (req, res) => {
+  const target = await loadManagedUser(req);
+  if (target.role !== "student") return res.json({ items: [] });
+  return res.json({ items: await studentImpact(target._id) });
 }));
 
 module.exports = router;
